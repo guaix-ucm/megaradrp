@@ -17,6 +17,7 @@ import warnings
 import astropy.coordinates
 import astropy.units as u
 import numpy
+from numina.exceptions import ValidationError
 
 from .constants import GTC_FC_A_PLATESCALE
 from .ienums import TargetType, BundleType
@@ -111,22 +112,34 @@ class FocalPlaneConf:
 
     @classmethod
     def from_header(cls, hdr):
-        """Create a FocalPlaneConf object from map-like header"""
+        """Create a FocalPlaneConf object from map-like header
+
+        Raises
+        ------
+        numina.exceptions.ValidationError
+            If the header has no valid focal plane configuration
+        """
 
         # defaults = dict()
         # defaults['LCB'] = (9, 623)
         # defaults['MOS'] = (92, 644)
 
         insmode = hdr.get("INSMODE")
+        if insmode not in ("LCB", "MOS"):
+            msg = (
+                f"the header of the fibers has no valid focal plane configuration, INSMODE is {insmode!r}, "
+                "not 'LCB' or 'MOS'; the headers of the image are incomplete"
+            )
+            raise ValidationError(msg)
         confid = hdr.get("CONFID", "00000000-0000-0000-0000-000000000000")
 
         conf = FocalPlaneConf(insmode)
         conf.conf_id = confid
 
-        if conf.nbundles != hdr.get("NBUNDLES"):
-            raise ValueError(f"checking NBUNDLES != {conf.nbundles}")
-        if conf.nfibers != hdr.get("NFIBERS"):
-            raise ValueError(f"checking NFIBERS != {conf.nfibers}")
+        for key, expected in [("NBUNDLES", conf.nbundles), ("NFIBERS", conf.nfibers)]:
+            if hdr.get(key) != expected:
+                msg = f"the header of the fibers has {key} = {hdr.get(key)!r}, {expected} expected in {insmode}"
+                raise ValidationError(msg)
 
         conf.funit = hdr.get("FUNIT", "arcsec")
         # Read bundles

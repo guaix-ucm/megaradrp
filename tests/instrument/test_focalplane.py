@@ -106,3 +106,32 @@ def test_default_fiber_units():
     hdr = create_default_fiber_header("LCB")
     del hdr["FUNIT"]
     assert FocalPlaneConf("LCB").funit == FocalPlaneConf.from_header(hdr).funit == "arcsec"
+
+
+@pytest.mark.parametrize(
+    "change, msg",
+    [
+        ({"INSMODE": None}, "no valid focal plane configuration, INSMODE is None"),
+        ({"NFIBERS": 622}, "has NFIBERS = 622, 623 expected in LCB"),
+        ({"NBUNDLES": None}, "has NBUNDLES = None, 9 expected in LCB"),
+    ],
+)
+def test_from_header_invalid(change, msg):
+    """A header of the fibers incomplete or inconsistent is a validation error"""
+    import astropy.io.fits as fits
+    from numina.exceptions import ValidationError
+
+    from megaradrp.datamodel import create_default_fiber_header
+    from megaradrp.instrument.focalplane import FocalPlaneConf
+
+    hdr = create_default_fiber_header("LCB")
+    for key, value in change.items():
+        if value is None:
+            del hdr[key]
+        else:
+            hdr[key] = value
+    with pytest.raises(ValidationError, match=msg):
+        FocalPlaneConf.from_header(hdr)
+    # an empty header, as in the images with the INSCONF placeholder
+    with pytest.raises(ValidationError, match="INSMODE is None"):
+        FocalPlaneConf.from_header(fits.Header())
