@@ -142,8 +142,9 @@ def complete_traces(
 
     Returns
     -------
-    list of int
-        The fibids of the traces fitted again
+    list of int or None
+        The fibids of the traces fitted again, None if there are not enough complete traces
+        to fit the model
     """
     xstart, xend = xlimits
     xgrid = numpy.arange(xstart, xend + step, step, dtype=float)
@@ -152,7 +153,8 @@ def complete_traces(
     index = {t.fibid: idx for idx, t in enumerate(traces) if t.valid and t.fibid in points}
     ids = sorted(index)
     if not ids:
-        return []
+        _logger.warning("there are no valid traces, the traces are not completed with a model")
+        return None
     ys = {f: traces[index[f]].polynomial(xgrid) for f in ids}
     crossing = crossing_traces(ids, ys)
 
@@ -163,7 +165,7 @@ def complete_traces(
     complete = [f for f in ids if is_complete(f) and f not in crossing]
     if len(complete) < min_complete:
         _logger.warning("only %d complete traces, the traces are not completed with a model", len(complete))
-        return []
+        return None
 
     yref = numpy.array([traces[index[f]].polynomial(xref) for f in complete])
     shapes = numpy.array([ys[f] - traces[index[f]].polynomial(xref) for f in complete])

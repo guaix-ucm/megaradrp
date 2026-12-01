@@ -89,5 +89,5 @@ def test_complete_traces_unchanged():
 def test_complete_traces_too_few():
     """Without enough complete traces, nothing is changed"""
     traces, points = make_traces(nfibers=10, xmax={5: 2600.0})
-    assert complete_traces(traces, points, XLIMITS, XREF, POLDEG, min_complete=20) == []
+    assert complete_traces(traces, points, XLIMITS, XREF, POLDEG, min_complete=20) is None
     assert traces[4].stop == 2600

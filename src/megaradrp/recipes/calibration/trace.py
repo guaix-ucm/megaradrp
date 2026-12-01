@@ -20,6 +20,7 @@ from numina.array.trace.traces import trace as trace_func, tracing_limits
 from numina.array.wavecalib.crosscorrelation import cosinebell
 from numina.array.wavecalib.crosscorrelation import convolve_comb_lines
 from numina.core import Result, Parameter
+from numina.exceptions import RecipeError
 import numina.types.qc as qc
 from numina.processing.combine import basic_processing_with_combination
 from scipy.ndimage import maximum_filter1d, minimum_filter, minimum_filter1d
@@ -209,6 +210,14 @@ class TraceMapRecipe(MegaraBaseRecipe):
         self.logger.info("START refining boxes")
         self.logger.debug(f"initial boxes measured in column {cstart0}")
         self.logger.debug("original boxes: %s", box_borders0)
+        try:
+            levels = check_box_illumination(reduced[0].data, box_borders0, cstart, names=[box["name"] for box in boxes])
+        except RecipeError as error:
+            cover = reduced[0].header.get("COVER")
+            if cover in ("LEFT_OPEN", "RIGHT_OPEN"):
+                raise RecipeError(f"{error}; COVER is {cover}, half of the cover is closed") from None
+            raise
+        self.logger.debug("signal of the boxes in column %d: %s", cstart, numpy.round(levels).tolist())
 
         box_borders, _ = refine_boxes_from_image(
             reduced, box_borders0, cstart, intermediate_results=self.intermediate_results
@@ -292,6 +301,9 @@ class TraceMapRecipe(MegaraBaseRecipe):
         final.contents = contents
         final.error_fitting = error_fitting
         final.missing_fibers = missing_fibers
+        nvalid = sum(1 for trace in contents if trace.valid)
+        if nvalid == 0:
+            raise RecipeError(f"no valid traces were found, from {len(contents)} fibers")
         # Perform extraction with own traces
         calibrator_aper = ApertureExtractor(final, self.datamodel)
         reduced_copy = copy.deepcopy(reduced)
@@ -464,13 +476,16 @@ class TraceMapRecipe(MegaraBaseRecipe):
 
         xx_start, xx_end = tracing_limits(data.shape[1], cstart, step, hs)
         xlimits = (max(xx_start, xmin_fit - 1), min(xx_end, xmax_fit - 1))
+        completed = False
         if complete:
             changed = complete_traces(contents, points, xlimits, cstart, poldeg)
+            # None: there is no model of the shape to complete them
+            completed = changed is not None
             if changed:
                 self.logger.info("traces completed with the shape of the neighbouring traces: %s", changed)
 
         peak_values = {dtrace.fibid: dtrace.start[2] for dtrace in central_peaks if dtrace.start is not None}
-        flag_traces(contents, peak_values, xlimits, completed=complete)
+        flag_traces(contents, peak_values, xlimits, completed=completed)
 
         return contents, error_fitting, missing_fibers
 
@@ -673,6 +688,19 @@ def init_traces(image, center, hs, boxes, box_borders, tol=1.5, threshold=0.37, 
         peaks_y[:, 2] = region[ipeaks_int]
 
         matched_peaks = fibermatch.count_peaks(peaks_y[:, 1], tol=tol, distance=measured_scale)
+        pos_solutions = fibermatch.complete_solutions(fiber_model, matched_peaks, borders, scale=measured_scale)
+        if not pos_solutions:
+            # Do not recenter the next box from this one
+            _logger.warning(
+                "box %s: %d peaks and gaps in column %d do not match its %d fibers, its fibers are not identified",
+                box["name"],
+                len(matched_peaks),
+                center,
+                nfibers,
+            )
+            boxes_with_missing_fibers.append((box["name"], nfibers))
+            fiber_traces.extend(FiberTraceInfo(el.fibid, boxid) for el in fiber_model)
+            continue
         # Count FOUND_PEAK elements
         nmatched = sum([1 for el in matched_peaks if el.mode == fibermatch.PeakFound.FOUND_PEAK])
         matched_fibers += nmatched
@@ -709,8 +737,6 @@ def init_traces(image, center, hs, boxes, box_borders, tol=1.5, threshold=0.37, 
             ax.set_title(f'pseudoslit box: {box["name"]}, id: {boxid}')
             fig.savefig(f'cut_col{center}_{boxid:02d}_{box["name"]}.png')
 
-        pos_solutions = fibermatch.complete_solutions(fiber_model, matched_peaks, borders, scale=measured_scale)
-
         for fibid, match in fibermatch.iter_best_solution(fiber_model, matched_peaks, pos_solutions):
             fti = FiberTraceInfo(fibid, boxid)
             if match is not None:
@@ -729,6 +755,74 @@ def init_traces(image, center, hs, boxes, box_borders, tol=1.5, threshold=0.37, 
     return fiber_traces
 
 
+def check_box_illumination(arr, borders, col, names=None, hwidth=3, margin=0.25, nsigma=10.0, frac=0.1, gap=40):
+    """Check that every box of the pseudo-slit is illuminated in a column of the image
+
+    The signal of a box is the median of the column profile in the box, leaving `margin` times
+    its width at each side, minus the background. The background and its noise come from the
+    rows farther than `gap` pixels from the pseudo-slit. A box is illuminated if its signal is
+    above `nsigma` times the noise and above `frac` times the signal of the brightest boxes
+    (75th percentile).
+
+    Parameters
+    ----------
+    arr : numpy.ndarray
+        The image
+    borders : list of int
+        The expected borders of the boxes, one more than boxes
+    col : int
+        The column
+    names : list of str, optional
+        The names of the boxes, for the messages
+
+    Returns
+    -------
+    numpy.ndarray
+        The signal of each box
+
+    Raises
+    ------
+    numina.exceptions.RecipeError
+        If there is no light, or some boxes are not illuminated
+    """
+    prof = numpy.median(arr[:, col - hwidth : col + hwidth + 1], axis=1).astype(float)
+    nrows = prof.size
+    first, last = int(borders[0]), int(borders[-1])
+    outside = numpy.concatenate([prof[5 : max(5, first - gap)], prof[min(nrows - 5, last + gap) : nrows - 5]])
+    if outside.size >= 20:
+        background = numpy.median(outside)
+        noise = 1.4826 * numpy.median(numpy.abs(outside - background))
+    else:
+        background = numpy.min(prof)
+        noise = 0.0
+    levels = []
+    for b1, b2 in zip(borders[:-1], borders[1:]):
+        width = b2 - b1
+        lo = int(max(0, b1 + margin * width))
+        hi = int(min(nrows, b2 - margin * width))
+        levels.append(numpy.median(prof[lo:hi]) - background)
+    levels = numpy.array(levels)
+    if names is None:
+        names = [str(idx) for idx in range(1, len(levels) + 1)]
+
+    reference = numpy.percentile(levels, 75)
+    if reference <= nsigma * noise or reference <= 0:
+        msg = (
+            f"there is no light from the pseudo-slit in column {col}: the brightest boxes have "
+            f"{reference:.0f} counts over the background, with a noise of {noise:.1f} counts "
+            "(are the lamps off?)"
+        )
+        raise RecipeError(msg)
+    dark = [name for name, level in zip(names, levels) if level <= max(nsigma * noise, frac * reference)]
+    if dark:
+        msg = (
+            f"{len(dark)} of the {len(levels)} boxes of the pseudo-slit have no light in column {col} "
+            f"(boxes {', '.join(dark)}), the image is partially illuminated"
+        )
+        raise RecipeError(msg)
+    return levels
+
+
 def refine_boxes_from_image(reduced, expected, col, hwidth=3, nsearch=20, intermediate_results=False):
     """Refine the positions of the boxes using a filtered Fourier image
 
@@ -741,11 +835,12 @@ def refine_boxes_from_image(reduced, expected, col, hwidth=3, nsearch=20, interm
     )
 
 
-def refine_boxes_from_array(arr, expected, col, hwidth=3, nsearch=20, intermediate_results=False):
+def refine_boxes_from_array(arr, expected, col, hwidth=3, nsearch=20, intermediate_results=False, ioffset_max=150):
     """Refine the positions of the boxes using a filtered Fourier image
 
     The function computes the position of the pseudo-slit boxes in the array by comparing
-    with a reference value
+    with a reference value. The global offset is searched within `ioffset_max` pixels (the
+    offsets of HR-R reach about 110 pixels), and then each border within `nsearch` pixels.
 
     """
     from matplotlib.figure import Figure
@@ -782,17 +877,15 @@ def refine_boxes_from_array(arr, expected, col, hwidth=3, nsearch=20, intermedia
     comb_lines_flux = numpy.ones_like(expected_arr)
     naxis1 = len(smoothed)
 
-    # maximum allowed offset
-    ioffset_max = 100  # pixels
-
     xwave0, sp_comb_lines0 = convolve_comb_lines(
         lines_wave=expected_arr, lines_flux=comb_lines_flux, sigma=3, crpix1=0, crval1=0, cdelt1=1, naxis1=naxis1
     )
     ycorr0 = scipy.signal.correlate(smoothed, sp_comb_lines0, mode="same")
     lags = scipy.signal.correlation_lags(len(sp_comb_lines0), naxis1, mode="same")
 
-    # initial offset
-    ioffset = lags[ycorr0.argmax()]
+    # initial offset, within the maximum allowed
+    allowed = numpy.abs(lags) <= ioffset_max
+    ioffset = lags[allowed][ycorr0[allowed].argmax()]
 
     # auxiliary plot showing the cross-correlation work
     if intermediate_results:
@@ -810,10 +903,10 @@ def refine_boxes_from_array(arr, expected, col, hwidth=3, nsearch=20, intermedia
     # expected location, looking for a maximum in +/- nsearch pixels
     refined = expected[:]  # initialize list with the same length
     for ibox, box in enumerate(expected):
-        box_ini = box - nsearch + ioffset
-        box_end = box + nsearch + 1 + ioffset
+        box_ini = max(0, box - nsearch + ioffset)
+        box_end = min(naxis1, box + nsearch + 1 + ioffset)
         iargmax = smoothed[box_ini:box_end].argmax()
-        refined[ibox] = iargmax + box - nsearch + ioffset
+        refined[ibox] = int(iargmax + box_ini)
 
     # auxiliary plot showing the initial and final frontier locations
     if intermediate_results:

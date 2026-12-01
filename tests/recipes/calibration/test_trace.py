@@ -4,8 +4,11 @@ import matplotlib.pyplot as plt
 import numpy
 import pytest
 
+from numina.exceptions import RecipeError
+
 from megaradrp.recipes.calibration.trace import (
     box_contrast,
+    check_box_illumination,
     flag_traces,
     init_traces,
     refine_boxes_from_array,
@@ -184,3 +187,64 @@ def test_search_traces_skips_non_finite_points(monkeypatch):
     for trace, pos in zip(contents, FIBERS_A + FIBERS_B):
         assert trace.valid
         assert trace.polynomial(200) == pytest.approx(pos, abs=0.1)
+
+
+def _box_profile_image(levels, borders=(100, 300, 500, 700, 900), nrows=1000, ncols=21, noise=10.0, seed=1):
+    """An image with a constant level in each box, and noise"""
+    rng = numpy.random.default_rng(seed)
+    profile = numpy.full(nrows, 200.0)
+    for level, b1, b2 in zip(levels, borders[:-1], borders[1:]):
+        profile[b1:b2] += level
+    image = numpy.repeat(profile[:, numpy.newaxis], ncols, axis=1)
+    return image + rng.normal(0, noise, image.shape), list(borders)
+
+
+def test_check_box_illumination():
+    image, borders = _box_profile_image([5000, 6000, 7000, 4000])
+    levels = check_box_illumination(image, borders, 10)
+    assert levels == pytest.approx([5000, 6000, 7000, 4000], abs=10)
+
+
+def test_check_box_illumination_no_light():
+    """Without light, as with the lamps off"""
+    image, borders = _box_profile_image([0, 0, 0, 0])
+    with pytest.raises(RecipeError, match="there is no light from the pseudo-slit in column 10"):
+        check_box_illumination(image, borders, 10)
+
+
+def test_check_box_illumination_partial():
+    """Some boxes without light, named in the message"""
+    image, borders = _box_profile_image([0, 6000, 7000, 30])
+    with pytest.raises(RecipeError, match=r"2 of the 4 boxes .* no light in column 10 \(boxes a, d\)"):
+        check_box_illumination(image, borders, 10, names=["a", "b", "c", "d"])
+
+
+def test_refine_boxes_window_inside(tmp_path, monkeypatch):
+    """The search window of a frontier close to the first row stays inside the array"""
+    monkeypatch.chdir(tmp_path)
+    expected = [10, 600, 900, 1200, 1500]
+    y = numpy.arange(1800.0)
+    profile = 1000.0 + 50 * numpy.cos(y / 5)
+    for frontier in expected:
+        profile -= 800 * numpy.exp(-0.5 * ((y - frontier - 7) / 3) ** 2)
+    arr = numpy.repeat(profile[:, numpy.newaxis], 20, axis=1)
+    refined, _ = refine_boxes_from_array(arr, expected, 10)
+    assert refined[1:] == [frontier + 7 for frontier in expected[1:]]
+    # close to the edge, the cosine bell moves it a little
+    assert abs(refined[0] - 17) <= 1
+
+
+def test_init_traces_box_not_matched(tmp_path, monkeypatch, caplog):
+    """A box whose peaks do not match its fibers loses its fibers, the next box is identified"""
+    monkeypatch.chdir(tmp_path)
+    # peaks 4 pixels apart with gaps of 8 pixels: the gaps are counted as missing fibers,
+    # 10 peaks and 3 gaps for 10 fibers
+    peaks_a = [16.0, 20.0, 24.0, 28.0, 36.0, 40.0, 48.0, 52.0, 60.0, 64.0]
+    image = _column_image(peaks_a + FIBERS_B, sigma=0.8)
+    traces = init_traces(image, center=15, hs=3, boxes=BOXES, box_borders=BORDERS, threshold=0.3)
+    found = _identified(traces)
+    assert sorted(found) == list(range(1, 21))
+    assert all(found[f] is None for f in range(1, 11))
+    for fibid, pos in zip(range(11, 21), FIBERS_B):
+        assert found[fibid] == pytest.approx(pos, abs=0.1)
+    assert "box a:" in caplog.text and "do not match its 10 fibers" in caplog.text
