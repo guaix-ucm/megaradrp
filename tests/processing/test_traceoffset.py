@@ -36,6 +36,7 @@ def test_constant_offset(c0):
     assert result.coef[0] == pytest.approx(c0, abs=0.03)
     assert result.coef[1] == 0.0
     assert result.nsignal == 40
+    assert result.nilluminated == pytest.approx(40, abs=0.5)
     assert result.sigma_scale == pytest.approx(SIGMA, abs=0.25)
     assert all(band["c0"] == pytest.approx(c0, abs=0.05) for band in result.bands)
 
@@ -77,6 +78,17 @@ def test_no_signal():
     assert "fibers with signal" in result.message
 
 
+@pytest.mark.parametrize("c0", [1.2, 1.2 + 6.0])
+def test_point_source(c0):
+    """The light in a few fibers, in the middle of a block: not reliable, whatever the alias contrast"""
+    tracemap = make_tracemap()
+    flux = 20000.0 * numpy.exp(-0.5 * ((numpy.arange(40) - 14.0) / 1.2) ** 2)
+    result = measure_extraction_offset(make_image(tracemap, c0, flux=flux), tracemap, fit_slope=False, **OPTS)
+    assert result.nilluminated < 5
+    assert not result.reliable
+    assert "effective fibers, fewer than 20" in result.message
+
+
 def test_mask():
     """Masked pixels, here a saturated column, are left out"""
     tracemap = make_tracemap()
@@ -110,6 +122,7 @@ def fake_result(c0, c1=0.0, reliable=True):
         alias_contrast=100.0,
         alias_bootstrap=1.0 if reliable else 0.6,
         nsignal=40,
+        nilluminated=40.0,
         sigma_scale=1.3,
         reduced_chi2=1.0,
         bands=[],

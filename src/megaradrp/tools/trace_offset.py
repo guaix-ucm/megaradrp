@@ -87,7 +87,10 @@ def main(args=None):
     print(f"uncertainty: [{result.error[0]:.4f}, {result.error[1]:.3g}]")
     print(f"reliable: {result.reliable}" + ("" if result.reliable else f" ({result.message})"))
     print(f"alias contrast: {result.alias_contrast:.1f}, bootstrap: {result.alias_bootstrap:.1%}")
-    print(f"fibers with signal: {result.nsignal}, width scale: {result.sigma_scale:.2f}")
+    print(
+        f"fibers with signal: {result.nsignal}, effective illuminated fibers: {result.nilluminated:.1f}, "
+        f"width scale: {result.sigma_scale:.2f}"
+    )
     print("offset of each band (columns: c0 +- error):")
     for band in result.bands:
         print(f"  {band['x0']:4d}-{band['x1']:4d}: {band['c0']:+.3f} +- {band['error']:.3f}")
@@ -103,6 +106,7 @@ def main(args=None):
             "alias_contrast": result.alias_contrast,
             "alias_bootstrap": result.alias_bootstrap,
             "nsignal": result.nsignal,
+            "nilluminated": result.nilluminated,
             "sigma_scale": result.sigma_scale,
             "reduced_chi2": result.reduced_chi2,
             "bands": result.bands,
