@@ -106,9 +106,11 @@
         "SENTEMP5":  {"type": "number"},
         "SENTEMP6":  {"type": "number"},
         "INSMODE":  {"type": "string", "enum": ["LCB", "MOS"]},
-        "VPHWHPOS":  {"type": "string", "enum": [
+        "VPHWHPOS":  {"type": "string",
+          "$comment": "VHP9 is the position of HR-I in the archive (typo); empty in some images of 2023-2024",
+          "enum": [
           "VPH1", "VPH2", "VPH3", "VPH4", "VPH5","VPH6", "VPH7","VPH8","VPH9","VPH10",
-          "VPH11"
+          "VPH11", "VHP9", ""
         ]
         },
         "VPH":  {"type": "string"},
@@ -117,7 +119,7 @@
         "OSFILTER":  {"type": "string",
           "enum": ["BLUE", "RED", " RED"]
         },
-        "COVER":  {"type": "string", "enum": ["STOPPED", "BOTH_OPEN"]},
+        "COVER":  {"type": "string", "enum": ["STOPPED", "BOTH_OPEN", "LEFT_OPEN", "RIGHT_OPEN"]},
         "LAMPI1S":  {"type": "integer",
           "enum": [0,1]
         },

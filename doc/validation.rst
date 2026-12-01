@@ -93,6 +93,17 @@ are required), the size of the raw images (4196 x 4212 pixels) and the
 every bundle and fiber of the instrument mode (``INSMODE``), that must be
 the same as in the primary header.
 
+An image with ``INSCONF = 00000000-0000-0000-0000-000000000000`` is not
+valid: the program that writes the headers leaves this value when it fails,
+and the headers, also those of the ``FIBERS`` extension, are incomplete.
+They must be fixed before the reduction. numina rejects these images even
+when the validation is disabled.
+
+Some values found in the archive are accepted, with a warning: an empty
+``VPHWHPOS``, and ``COVER = LEFT_OPEN`` or ``RIGHT_OPEN`` (half of the cover
+is closed, some fibers have no light). ``VPHWHPOS = VHP9``, the position of
+HR-I in the headers of the archive, is accepted.
+
 Observation results
 ===================
 

@@ -168,6 +168,34 @@ def test_check_cover(cover):
     assert checker(create_hdulist(primary_cards(COVER=cover), fibers_cards()))
 
 
+@pytest.mark.parametrize(
+    "cards, warning",
+    [
+        ({"COVER": "RIGHT_OPEN"}, "COVER is RIGHT_OPEN, half of the cover is closed"),
+        ({"COVER": "LEFT_OPEN"}, "COVER is LEFT_OPEN, half of the cover is closed"),
+        ({"VPHWHPOS": ""}, "VPHWHPOS is empty"),
+        ({"VPHWHPOS": "VHP9"}, None),
+    ],
+)
+def test_check_header_warnings(cards, warning, caplog):
+    """Valid images, with a warning about the header"""
+    checker = ExtChecker(check_as_datatype.validator_image, [])
+    with caplog.at_level("WARNING", logger="megaradrp.validators"):
+        assert checker(create_hdulist(primary_cards(**cards), fibers_cards()))
+    if warning is None:
+        assert not caplog.records
+    else:
+        assert warning in caplog.text
+
+
+def test_check_insconf_placeholder():
+    """INSCONF with zeros: the headers are incomplete"""
+    checker = ExtChecker(check_as_datatype.validator_image, [])
+    hdulist = create_hdulist(primary_cards(INSCONF="00000000-0000-0000-0000-000000000000"), fibers_cards())
+    with pytest.raises(ValidationError, match="INSCONF is the placeholder .* the headers of the image are incomplete"):
+        checker(hdulist)
+
+
 def test_check_fibers_insmode():
     checker = ExtChecker(check_as_datatype.validator_image, [])
     with pytest.raises(ValidationError, match="INSMODE in HDU 0 is not equal to INSMODE in FIBERS"):

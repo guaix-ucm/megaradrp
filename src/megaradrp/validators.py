@@ -41,6 +41,9 @@ from megaradrp.datatype import MegaraDataType
 
 _logger = logging.getLogger(__name__)
 
+# INSCONF left by the program that writes the headers when it fails
+INSCONF_PLACEHOLDER = "00000000-0000-0000-0000-000000000000"
+
 
 def validate_focus(mode, obresult):
     """Validate the observation result of the mode MegaraFocusSpectrograph.
@@ -207,9 +210,11 @@ class ImageChecker(Checker):
         """Validate the converted headers with the schema.
 
         In images with two HDUs, the FIBERS extension is also checked
-        with :func:`check_header_additional`.
+        with :func:`check_header_additional`. The primary header is
+        checked with :func:`check_header_primary`.
         """
         validate_schema(self.validator, dheaders)
+        check_header_primary(dheaders[0]["values"])
 
         if len(dheaders) == 2:
             values_fibers = dheaders[1]["values"]
@@ -341,6 +346,31 @@ class MasterSensitivityChecker(ExtChecker):
 
     def __init__(self, validator):
         super(MasterSensitivityChecker, self).__init__(validator, ["spec_hdu_values", "sensitivity_values"], n_ext=1)
+
+
+def check_header_primary(values):
+    """Checks of the primary header that can't be done with the schema.
+
+    INSCONF can not be the placeholder 00000000-0000-0000-0000-000000000000,
+    left when the program that writes the headers fails. A warning is
+    logged if the position of the VPH (VPHWHPOS) is empty or the cover
+    is half open.
+
+    Raises
+    ------
+    numina.exceptions.ValidationError
+        If INSCONF is the placeholder.
+    """
+    if values.get("INSCONF") == INSCONF_PLACEHOLDER:
+        msg = (
+            f"INSCONF is the placeholder {INSCONF_PLACEHOLDER}, the headers of the image "
+            "are incomplete; fix them before reducing it"
+        )
+        raise ValidationError(msg)
+    if values.get("VPHWHPOS") == "":
+        _logger.warning("VPHWHPOS is empty, the position of the VPH in the wheel is unknown")
+    if values.get("COVER") in ("LEFT_OPEN", "RIGHT_OPEN"):
+        _logger.warning("COVER is %s, half of the cover is closed: some fibers have no light", values["COVER"])
 
 
 def check_header_additional(values_primary, values_fibers):
