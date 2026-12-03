@@ -17,6 +17,9 @@ from .base import ModelDescription
 
 class MoffatModelDescription(ModelDescription):
 
+    width_param = "gamma"
+    smooth_params = ("gamma",)
+
     def __init__(self, fixed_center=True):
         super().__init__("moffat", Moffat1D, fixed_center=fixed_center)
 

@@ -10,13 +10,59 @@
 
 from collections.abc import Sequence  # for typing
 
-from numina.modeling.gaussbox import GaussBox
+from numina.modeling.gaussbox import GaussBox as _GaussBox
 import numpy as np
+from scipy.special import ndtr
 
 from .base import ModelDescription
 
+_SQ2PI = np.sqrt(2 * np.pi)
+
+
+def gauss_box_model(x, amplitude=1.0, mean=0.0, stddev=1.0, hpix=0.5):
+    """The Gaussian integrated over a pixel of width 2 hpix, as numina gauss_box_model"""
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = (x - mean) / stddev
+        z2 = z + hpix / stddev
+        z1 = z - hpix / stddev
+        result = amplitude * (ndtr(z2) - ndtr(z1))
+    return np.nan_to_num(result, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def gauss_box_model_deriv(x, amplitude=1.0, mean=0.0, stddev=1.0, hpix=0.5):
+    """Derivatives of gauss_box_model, as numina gauss_box_model_deriv"""
+    z = (x - mean) / stddev
+    z2 = z + hpix / stddev
+    z1 = z - hpix / stddev
+    da = ndtr(z2) - ndtr(z1)
+    fp2 = np.exp(-0.5 * z2 * z2) / _SQ2PI
+    fp1 = np.exp(-0.5 * z1 * z1) / _SQ2PI
+    dl = -amplitude / stddev * (fp2 - fp1)
+    ds = -amplitude / stddev * (fp2 * z2 - fp1 * z1)
+    dd = amplitude / stddev * (fp2 + fp1)
+    return da, dl, ds, dd
+
+
+class GaussBox(_GaussBox):
+    """numina GaussBox computed with scipy.special.ndtr
+
+    The same values as numina GaussBox, which uses scipy.stats.norm.cdf: the
+    overhead of scipy.stats was half the time of the fit of the model map.
+    """
+
+    @staticmethod
+    def evaluate(x, amplitude, mean, stddev, hpix):
+        return gauss_box_model(x, amplitude, mean, stddev, hpix)
+
+    @staticmethod
+    def fit_deriv(x, amplitude, mean, stddev, hpix):
+        return gauss_box_model_deriv(x, amplitude, mean, stddev, hpix)
+
 
 class GaussBoxModelDescription(ModelDescription):
+
+    width_param = "stddev"
+    smooth_params = ("stddev",)
 
     def __init__(self, fixed_center=True, init_simple=False, npix=5, sigma=3.0):
         super().__init__(

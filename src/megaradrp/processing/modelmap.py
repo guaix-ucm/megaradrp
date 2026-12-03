@@ -15,10 +15,12 @@ import warnings
 
 from collections.abc import Sequence  # for typing
 
-from astropy.modeling import fitting
-from astropy.modeling.functional_models import Const1D
+from astropy.modeling.fitting import NonFiniteValueError
+from astropy.modeling.optimizers import DEFAULT_ACC, DEFAULT_EPS, DEFAULT_MAXITER
+from astropy.utils.exceptions import AstropyUserWarning
 from numina.util.objimport import import_object
 import numpy
+from scipy.optimize import leastsq
 
 from .modeldesc.base import ModelDescription
 from megaradrp.processing.modeldesc import config
@@ -38,6 +40,8 @@ def calc1d_model(
     fit_background=False,
     width_limits=None,
     smooth_widths=0,
+    refit_amplitudes=True,
+    seed=None,
 ) -> dict:
     """Fit a sum of profiles along a 1D column vector
 
@@ -53,15 +57,28 @@ def calc1d_model(
         the detector, the light between the fibers otherwise goes into the
         widths and amplitudes of the profiles.
     width_limits : tuple of float, optional
-        Absolute limits of the width (stddev) of the profiles. Without them,
-        the width is bounded around its current value in each loop, so the
+        Absolute limits of the width of the profiles (the parameter
+        `model_desc.width_param`, stddev for gaussbox). Without them, the
+        width is bounded around its current value in each loop, so the
         bounds move from loop to loop.
     smooth_widths : int
-        If positive, after the loops the width of each fiber is replaced by
-        a smooth value from the fibers around it on the slit (see
-        smooth_profile_widths), and a last loop fits the amplitudes with
-        those widths fixed. Neighbouring fibers that overlap otherwise trade
-        light, alternating wide and narrow profiles.
+        If positive, after the loops the parameters `model_desc.smooth_params`
+        of each fiber (the width for gaussbox; the width and the tail for
+        gaussboxtail) are replaced by smooth values from the fibers around it
+        on the slit (see smooth_profile_widths), and a last loop fits the
+        amplitudes with those parameters fixed. Neighbouring fibers that
+        overlap otherwise trade light, alternating wide and narrow profiles.
+    refit_amplitudes : bool
+        Make that last loop. If False, and all the parameters that the model
+        map saves (`model_desc.params_save`) are fixed in it (the centres are
+        fixed), it is skipped: it would only change the amplitudes and the
+        background. The returned amplitudes are then those of the previous
+        loop.
+    seed : int, optional
+        Seed of the random order of the fibers in each loop, for results
+        that do not change from run to run (the order changes the widths by
+        a few hundredths of a pixel). Without it, the global numpy random
+        state is used.
     """
 
     nfib = len(centers)
@@ -88,13 +105,17 @@ def calc1d_model(
     total = reject + lateral
     npix = 6
     loops = nloop + (1 if smooth_widths > 0 else 0)
+    rng = numpy.random if seed is None else numpy.random.default_rng(seed)
     for il in range(loops):
         fixed_width = smooth_widths > 0 and il == loops - 1
         if fixed_width:
-            smooth_profile_widths(current, valid, smooth_widths)
+            for name in model_desc.smooth_params:
+                smooth_profile_widths(current, valid, smooth_widths, name=name)
+            if not refit_amplitudes and _saved_params_fixed(model_desc, current, valid, col):
+                break
         # print('loop', il, datetime.datetime.now())
         # permutation of the valid fibers
-        permutated_fibers = numpy.random.permutation(valid)
+        permutated_fibers = rng.permutation(valid)
         for fib_id_reorder in permutated_fibers:
             #
             # print(f'val is {val}')
@@ -132,74 +153,212 @@ def calc1d_model(
             # Extract values to create initials
             # We add profiles to a constant value of zero
 
-            model = Const1D(amplitude=0.0)
-            model.amplitude.fixed = not fit_background
-
-            # For each fiber to be fitted
+            values = [current[fib_id] for fib_id in fit_ids]
+            p_fixed, p_bounds = [], []
             for fib_id in fit_ids:
-                # The values of the parameters
-                permutated_fibers = current[fib_id]
                 # Parameters to be fixed
-                p_fixed = model_desc.params_fixed(permutated_fibers, fib_id, col)
+                fixed = model_desc.params_fixed(current[fib_id], fib_id, col)
                 # Bounded parameters
-                p_bounds = model_desc.params_bounds(permutated_fibers, fib_id, col)
-                if width_limits is not None:
-                    p_bounds = dict(p_bounds, stddev=tuple(width_limits))
+                bounds = model_desc.params_bounds(current[fib_id], fib_id, col)
+                if width_limits is not None and model_desc.width_param is not None:
+                    bounds = dict(bounds, **{model_desc.width_param: tuple(width_limits)})
                 if fixed_width:
-                    p_fixed = dict(p_fixed, stddev=True)
-                # The values of the parameters in a tuple
-                args = tuple(permutated_fibers[name] for name in model_cls.param_names)
-                # The model for this fiber
-                newg = model_cls(*args, fixed=p_fixed, bounds=p_bounds)
-                # Add to the current model
-                model = model + newg
+                    fixed = dict(fixed, **{name: True for name in model_desc.smooth_params})
+                p_fixed.append(fixed)
+                p_bounds.append(bounds)
 
-            # Fitter for this loop
-            fitter = fitting.LevMarLSQFitter()
-            # Fit the model, the model is new in each loop, it is not copied
-            model_fitted = fitter(model, xt, yt, inplace=True)
-
-            # Extract the parameters of the model and
-            # update 'current' with them
-            for val_idx, fibid in enumerate(fit_ids, 1):
-                # This will overwrite fits with fits performed later
-                # if fibid == val:
-                fvalue = {}
-                for name in model_cls.param_names:
-                    fvalue[name] = getattr(model_fitted, f"{name}_{val_idx}").value
-
-                for name in model_cls.param_names:
-                    current[fibid][name] = fvalue[name]
+            maxiter = None
+            if model_desc.scale_maxiter:
+                # with many free parameters per profile the default limit of 100 evaluations stops
+                # the fit too early: the limit of scipy.optimize.leastsq, 100 (N + 1)
+                nfree = sum(
+                    1 for fixed in p_fixed for name in model_cls.param_names if not _is_fixed(model_cls, fixed, name)
+                )
+                maxiter = 100 * (nfree + int(fit_background) + 1)
+            fitted, _ = fit_profiles(
+                model_cls, xt, yt, values, p_fixed, p_bounds, fit_background=fit_background, maxiter=maxiter
+            )
+            # Update 'current' with the fitted parameters, overwriting
+            # those of earlier fits
+            for fib_id, fvalue in zip(fit_ids, fitted):
+                current[fib_id].update(fvalue)
 
     return current
 
 
-def smooth_profile_widths(current, valid, half):
-    """Replace the width of each fiber by a smooth value from the fibers around it on the slit
+def _is_fixed(model_cls, fixed, name):
+    """A parameter is fixed if `fixed` says so or, if it does not say, by default in the model"""
+    return bool(fixed.get(name, getattr(model_cls, name).fixed))
 
-    The width of each fiber is first averaged with that of the next one,
-    which removes an alternation of wide and narrow profiles, and then the
-    median of 2 * half + 1 of those averages around each fiber is taken.
-    `current` maps fiber ids to the parameters of their profiles, changed in
-    place.
+
+def _saved_params_fixed(model_desc, current, valid, col):
+    """True if all the saved parameters are fixed in the last loop, with smoothed widths"""
+    model_cls = model_desc.model_cls
+    for fibid in valid:
+        fixed = dict(model_desc.params_fixed(current[fibid], fibid, col))
+        fixed.update({name: True for name in model_desc.smooth_params})
+        if not all(_is_fixed(model_cls, fixed, name) for name in model_desc.params_save):
+            return False
+    return True
+
+
+def fit_profiles(model_cls, x, y, values, fixed, bounds, fit_background=False, background=0.0, maxiter=None):
+    """Fit the sum of the profiles of some fibers and a constant background to y(x)
+
+    It gives the same result as astropy LevMarLSQFitter on the compound model
+    Const1D + model_cls + model_cls ..., but evaluates the profiles of all the
+    fibers at once and avoids the overhead of the compound models, several
+    times faster. The fit is made with scipy.optimize.leastsq, with the bounds
+    enforced by clipping the parameters, the same tolerances as astropy, and
+    the same warning if it does not converge.
+
+    The model must evaluate (and its fit_deriv, if any, derive) with arrays of
+    parameters, one value per fiber. Without fit_deriv the jacobian is
+    computed by forward differences with the steps of leastsq, perturbing a
+    parameter of all the fibers at once (each profile depends only on its own
+    parameters).
+
+    Parameters
+    ----------
+    values : list of dict
+        Initial values of the parameters, one dict per fiber
+    fixed, bounds : list of dict
+        Fixed parameters (name: bool) and bounds (name: (min, max), None for no
+        limit), one dict per fiber, as the constraints of astropy models
+    fit_background : bool
+        Fit the background, else fixed at `background`
+    maxiter : int, optional
+        Maximum number of evaluations of the function (DEFAULT_MAXITER of
+        astropy by default)
+
+    Returns
+    -------
+    fitted : list of dict
+        The fitted parameters, one dict per fiber
+    background : float
+    """
+    names = model_cls.param_names
+    nfib = len(values)
+    base = {name: numpy.array([v[name] for v in values], dtype=float) for name in names}
+    # free parameters, in the order of the compound model: background, then each fiber
+    free = []
+    for k in range(nfib):
+        for name in names:
+            if not _is_fixed(model_cls, fixed[k], name):
+                lo, hi = bounds[k].get(name, getattr(model_cls, name).bounds)
+                free.append((name, k, -numpy.inf if lo is None else lo, numpy.inf if hi is None else hi))
+    offset = 1 if fit_background else 0
+    lower = numpy.array([f[2] for f in free])
+    upper = numpy.array([f[3] for f in free])
+    by_name = collections.defaultdict(list)
+    for j, (name, k, _, _) in enumerate(free):
+        by_name[name].append((j, k))
+    xc = numpy.asarray(x, dtype=float)[:, numpy.newaxis]
+    y = numpy.asarray(y, dtype=float)
+
+    def unpack(p):
+        """Parameters of the fibers, the free ones clipped to their bounds, and background"""
+        clipped = numpy.fmin(numpy.fmax(p[offset:], lower), upper)
+        params = {name: value.copy() for name, value in base.items()}
+        for name, idx in by_name.items():
+            jj, kk = zip(*idx)
+            params[name][list(kk)] = clipped[list(jj)]
+        return params, (p[0] if fit_background else background)
+
+    def profiles(params):
+        return numpy.broadcast_to(model_cls.evaluate(xc, *(params[name] for name in names)), (len(y), nfib))
+
+    def residuals(p):
+        params, bg = unpack(p)
+        value = profiles(params).sum(axis=1) + bg - y
+        if not numpy.all(numpy.isfinite(value)):
+            raise NonFiniteValueError(
+                "Objective function has encountered a non-finite value in the fit of the profiles"
+            )
+        return value
+
+    # leastsq: the step of the forward differences is sqrt(epsfcn) |p|, or sqrt(epsfcn) if p = 0
+    epsfcn = DEFAULT_EPS**2
+    step = math.sqrt(max(epsfcn, numpy.finfo(float).eps))
+
+    def jacobian(p):
+        params, _ = unpack(p)
+        jac = numpy.empty((len(p), len(y)))
+        if fit_background:
+            jac[0] = 1.0
+        if model_cls.fit_deriv is not None:
+            deriv = model_cls.fit_deriv(xc, *(params[name] for name in names))
+            deriv = dict(zip(names, deriv))
+            for name, idx in by_name.items():
+                full = numpy.broadcast_to(deriv[name], (len(y), nfib))
+                for j, k in idx:
+                    jac[offset + j] = full[:, k]
+        else:
+            prof = profiles(params)
+            for name, idx in by_name.items():
+                jj = [j for j, _ in idx]
+                kk = [k for _, k in idx]
+                h = step * numpy.abs(p[offset:][jj])
+                h[h == 0] = step
+                moved = p.copy()
+                moved[offset:][jj] += h
+                params2, _ = unpack(moved)
+                diff = (profiles(params2)[:, kk] - prof[:, kk]) / h
+                for col_, j in enumerate(jj):
+                    jac[offset + j] = diff[:, col_]
+        return jac
+
+    p0 = numpy.array([background] * offset + [base[name][k] for name, k, _, _ in free])
+    if len(p0) == 0:
+        return [{name: base[name][k] for name in names} for k in range(nfib)], background
+    pfit, _, _, mess, ierr = leastsq(
+        residuals,
+        p0,
+        Dfun=jacobian,
+        col_deriv=True,
+        maxfev=maxiter if maxiter is not None else DEFAULT_MAXITER,
+        epsfcn=epsfcn,
+        xtol=DEFAULT_ACC,
+        full_output=True,
+    )
+    if ierr not in [1, 2, 3, 4]:
+        warnings.warn(f"The fit may be unsuccessful: {mess}", AstropyUserWarning)
+    params, bg = unpack(pfit)
+    return [{name: float(params[name][k]) for name in names} for k in range(nfib)], float(bg)
+
+
+def smooth_profile_widths(current, valid, half, name="stddev"):
+    """Replace a parameter of each fiber by a smooth value from the fibers around it on the slit
+
+    The parameter `name` (the width by default) of each fiber is first
+    averaged with that of the next one, which removes an alternation of wide
+    and narrow profiles, and then the median of 2 * half + 1 of those
+    averages around each fiber is taken. `current` maps fiber ids to the
+    parameters of their profiles, changed in place.
     """
     order = sorted(valid)
-    widths = numpy.array([current[fibid]["stddev"] for fibid in order], dtype=float)
+    widths = numpy.array([current[fibid][name] for fibid in order], dtype=float)
     if widths.size < 2:
         return
     pairs = 0.5 * (widths[:-1] + widths[1:])
     # one value per fiber: the average with the next fiber, the last one with the previous
     pairs = numpy.append(pairs, pairs[-1])
     for k, fibid in enumerate(order):
-        current[fibid]["stddev"] = float(numpy.median(pairs[max(k - half, 0) : k + half + 1]))
+        current[fibid][name] = float(numpy.median(pairs[max(k - half, 0) : k + half + 1]))
 
 
-def calc_matrix(wshape, model, params, valid, clip=1.0e-6, extra=10):
+def calc_matrix(wshape, model, params, valid, clip=1.0e-6, extra=10, center=None):
+    """Sparse matrix (rows, fibers) with the profile of each valid fiber in one column
+
+    The profile of each fiber is evaluated `extra` pixels at each side of
+    its centre: `center` (one value per fiber), by default the parameter
+    `mean` of the model. Rows outside the image are left out.
+    """
     from scipy.sparse import csr_matrix
 
     # calc w
     # this is valid for 1 column (there are more broadcasts for N)
-    g_mean = params["mean"]
+    g_mean = params["mean"] if center is None else center
 
     begpix = numpy.ceil(g_mean - 0.5).astype("int")
 
@@ -212,30 +371,31 @@ def calc_matrix(wshape, model, params, valid, clip=1.0e-6, extra=10):
             model_param = getattr(model, key)
             params[key] = model_param.value
 
-    rr = model.evaluate(ref, **params)
+    # only the valid fibers: the parameters of the others are zero
+    idx = numpy.asarray(valid, dtype=int) - 1
+    params_v = {key: (value[idx] if numpy.ndim(value) else value) for key, value in params.items()}
+    values = model.evaluate(ref[:, idx], **params_v)
     rrb = begpix - extra
 
     # This was sending warnings. Is there a NaN somewhere?
     with numpy.errstate(invalid="ignore"):
-        rr[rr < clip] = 0.0
+        values[values < clip] = 0.0
 
     # Calc Ws matrix, the profile of each valid fiber in its column,
     # starting in its row rrb, without the zero values
-    block = rr.shape[0]
-    idx = numpy.asarray(valid) - 1
+    block = values.shape[0]
     rows = rrb[idx] + numpy.arange(block)[:, numpy.newaxis]
     cols = numpy.broadcast_to(idx, rows.shape)
-    values = rr[:, idx]
-    nonzero = values != 0
+    nonzero = (values != 0) & (rows >= 0) & (rows < wshape[0])
     wcol = csr_matrix((values[nonzero], (rows[nonzero], cols[nonzero])), shape=wshape)
     return wcol
 
 
-def calc_matrix_adapt(wshape, col, model, params, valid, clip=1.0e-6, extra=10):
+def calc_matrix_adapt(wshape, col, model, params, valid, clip=1.0e-6, extra=10, center=None):
     """Adapted function to return the column number"""
 
     # For parallel processing
-    wcol = calc_matrix(wshape, model, params, valid, clip=clip, extra=extra)
+    wcol = calc_matrix(wshape, model, params, valid, clip=clip, extra=extra, center=center)
 
     return col, wcol
 
@@ -293,9 +453,12 @@ def calc_matrix_cols(model_map, datashape, processes=0):
                 mpar[key] = params_reorder[key][:, col]
         params_col[col] = mpar
 
+    # the window where the profiles are evaluated and their centres, as the model defines them
+    extra = modeldesc.support
     if processes < 2:
         for col in xcol:
-            result = calc_matrix(wshape, model, params_col[col], valid, clip=1e-6, extra=10)
+            center = modeldesc.fiber_center(params_col[col])
+            result = calc_matrix(wshape, model, params_col[col], valid, clip=1e-6, extra=extra, center=center)
             wcols[col] = result
     else:
         from numina.util.parallel import logging_pool
@@ -307,7 +470,7 @@ def calc_matrix_cols(model_map, datashape, processes=0):
                 pool.apply_async(
                     calc_matrix_adapt,
                     args=(wshape, col, model, params_col[col], valid),
-                    kwds={"clip": 1e-6, "extra": 10},
+                    kwds={"clip": 1e-6, "extra": extra, "center": modeldesc.fiber_center(params_col[col])},
                 )
                 for col in xcol
             ]

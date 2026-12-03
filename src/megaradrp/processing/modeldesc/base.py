@@ -14,6 +14,29 @@ import numpy as np
 
 
 class ModelDescription(metaclass=abc.ABCMeta):
+    """How a profile model of the fibers is fitted and used in the model map
+
+    Class attributes that the fit and the extraction read:
+
+    width_param
+        Name of the parameter of the width of the profile, which the absolute
+        width limits of the fit apply to; None if the model has none.
+    smooth_params
+        Parameters that are smoothed along the slit before the last fit of
+        the amplitudes (see megaradrp.processing.modelmap.calc1d_model).
+    support
+        Half size, in pixels, of the window around the centre of a fiber
+        where its profile is evaluated for the extraction.
+    scale_maxiter
+        If true, the limit of evaluations of each local fit grows with the
+        number of free parameters, as in scipy.optimize.leastsq; if false,
+        the default limit of the astropy fitter (100).
+    """
+
+    width_param = None
+    smooth_params = ()
+    support = 10
+    scale_maxiter = False
 
     def __init__(self, name, model_cls, fixed_center=True, params_fit=None, params_save=None, deg_save=None):
         self.model_cls = model_cls

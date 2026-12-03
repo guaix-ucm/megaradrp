@@ -63,8 +63,29 @@ class ModelMapRecipe(MegaraBaseRecipe):
 
     The approximate central position of the fibers is obtained from
     `master_traces`. Then, for each 100 columns of the reduced image, a vertical
-    cut in the image is fitted to a sum of fiber profiles, being the profile
-    a gaussian convolved with a square.
+    cut in the image is fitted to a sum of fiber profiles. The profile is
+    chosen with `model`, from those of megaradrp.processing.modeldesc.config:
+
+    - gaussbox (default): a gaussian convolved with a square (the pixel).
+    - gaussbox2: two gaussians convolved with a square, a core and a second
+      component with a fraction `frac2` of the flux, shifted `shift2` and of
+      width `stddev2` (a skewed core, or a wider image to one side).
+    - gaussboxtail: gaussbox with a tail on one side, a linear ramp of
+      signed length `tail_len` with a fraction `tail_frac` of the flux,
+      convolved with the same gaussian. Towards the ends of the pseudo-slit
+      the profiles have such a tail, pointing to the centre of the slit,
+      that reaches the next fiber with a few per cent of the peak in some
+      gratings. With all the fibers lit, the fit cannot tell that tail from
+      the light of the next fiber: the tail can be given, measured elsewhere,
+      in `model_kwargs` as {"tail": [[fibid, tail_frac, tail_len, shift], ...]}
+      (see GaussBoxTailModelDescription), and is then fixed.
+    - moffat: a Moffat profile.
+    - skewnormal: a skew-normal profile (a skewed core, with gaussian tails)
+      integrated over the pixel, of maximum `mean`, scale `stddev` and shape
+      `alpha`.
+
+    The arguments in `model_kwargs` are passed to the description of the
+    model (for example `sigma`, the initial width).
 
     The fits are made in parallel, being the number of processes controlled
     by the parameter `processes`, with the default value of 0 meaning to use
@@ -74,15 +95,17 @@ class ModelMapRecipe(MegaraBaseRecipe):
     Each fiber is fitted with its neighbours. By default (`fit_background`)
     a constant background is fitted in each local fit, the width of the
     profiles is kept within `width_limits`, and before a last fit the width
-    of each fiber is replaced by the running median of `smooth_widths` fibers
-    at each side: where the profiles overlap, neighbouring fibers otherwise
-    trade light and their widths alternate. Setting `fit_background` to
-    false, `width_limits` to [] and `smooth_widths` to 0 gives the previous
-    fit.
+    of each fiber (and the tail, with gaussboxtail) is replaced by the running
+    median of `smooth_widths` fibers at each side: where the profiles overlap,
+    neighbouring fibers otherwise trade light and their widths alternate.
+    Setting `fit_background` to false, `width_limits` to [] and
+    `smooth_widths` to 0 gives the previous fit.
 
-    After the columns are fitted, the profiles (central position and sigma)
-    are interpolated to all columns using splines. The coefficientes of the
-    splines are stored in the final `master_traces` object.
+    After the columns are fitted, the parameters of the profiles saved by
+    the model (central position and sigma for gaussbox; also the tail for
+    gaussboxtail) are interpolated to all columns using splines. The
+    coefficientes of the splines are stored in the final `master_traces`
+    object.
 
     The quality control (`run_qc`) checks the geometry of the model of each
     fiber against its neighbours of the same block: the traces do not cross,
@@ -118,6 +141,8 @@ class ModelMapRecipe(MegaraBaseRecipe):
     smooth_widths = Parameter(
         2, "Half size, in fibers, of the running median of the widths before the last fit; 0 not to smooth"
     )
+    model = Parameter("gaussbox", "Profile model of the fibers", choices=sorted(config))
+    model_kwargs = Parameter(dict(), description="Arguments of the profile model", optional=True)
     # Results
     reduced_image = Result(ProcessedImage)
     reduced_rss = Result(ProcessedRSS)
@@ -172,8 +197,8 @@ class ModelMapRecipe(MegaraBaseRecipe):
         # self.logger.debug("original boxes: %s", box_borders0)
         # self.logger.debug("refined boxes: %s", box_borders)
 
-        # model name for fitting (this could be a parameter
-        model_name = "gaussbox"
+        # profile model for fitting
+        model_name = rinput.model
 
         model_map = ModelMap(instrument=obresult.instrument)
 
@@ -202,12 +227,10 @@ class ModelMapRecipe(MegaraBaseRecipe):
 
         nfit = data.shape[1]
 
-        if model_name == "gaussbox":
-            # parameters for this model
-            sigma = 1.53
-            model_kwargs = {"sigma": sigma}
-        else:
-            raise ValueError(f"model name {model_name} is undefined")
+        # initial width of the profiles, for the models that take it
+        model_kwargs = {"sigma": 1.53} if model_name in ("gaussbox", "gaussbox2", "gaussboxtail", "skewnormal") else {}
+        model_kwargs.update(rinput.model_kwargs or {})
+        self.logger.info("profile model: %s %s", model_name, model_kwargs)
 
         objpath = config[model_name]
         model_class = import_object(objpath)
@@ -218,6 +241,8 @@ class ModelMapRecipe(MegaraBaseRecipe):
             "fit_background": rinput.fit_background,
             "width_limits": tuple(rinput.width_limits) if rinput.width_limits else None,
             "smooth_widths": rinput.smooth_widths,
+            # the amplitudes of the fit are not saved: no last loop for them
+            "refit_amplitudes": False,
         }
         self.logger.info("fit options: %s", fit_kwargs)
         results_get = fit_model(model_obj, data, tracemap, cols, processes=processes, fit_kwargs=fit_kwargs)
@@ -356,8 +381,17 @@ def calc_parallel(model_desc, column, calc_col, tracemap, nloop=10, fit_kwargs=N
     scale = column.max()
     column_norm = column / scale
 
+    # the order of the fibers is random, seeded with the column: the same result in every run
     final = calc1d_model(
-        model_desc, column_norm, centers, valid_fibers, calc_col, lateral=2, nloop=nloop, **(fit_kwargs or {})
+        model_desc,
+        column_norm,
+        centers,
+        valid_fibers,
+        calc_col,
+        lateral=2,
+        nloop=nloop,
+        seed=calc_col,
+        **(fit_kwargs or {}),
     )
 
     # TODO: we may need a function to perform scaling in general

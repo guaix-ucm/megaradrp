@@ -247,3 +247,83 @@ def test_calc_matrix_cols_parallel():
     model_map = make_model_map(means, 1.6)
     wcols = calc_matrix_cols(model_map, img.shape, processes=2)
     assert np.allclose(aper_extract(model_map, wcols, img), 100.0, rtol=1e-4)
+
+
+def _local_case(model_cls):
+    from astropy.modeling import fitting
+    from astropy.modeling.functional_models import Const1D
+
+    rng = np.random.default_rng(4)
+    x = np.arange(1000, 1060, dtype=float)
+    cen = 1030 + 5.83 * np.arange(-2, 3)
+    amp = rng.uniform(2.0, 3.0, 5)
+    y = sum(model_cls.evaluate(x, a, c, 1.3, 0.5) for a, c in zip(amp, cen)) + 0.01 + rng.normal(0, 0.003, x.size)
+    values = [{"amplitude": 1.0, "mean": c, "stddev": 1.53, "hpix": 0.5} for c in cen]
+    fixed = [{"mean": True, "hpix": True}] * 5
+    # a bound that is reached
+    bounds = [{"stddev": (1.4, 3.5), "amplitude": (0, None)}] * 5
+    model = Const1D(amplitude=0.0)
+    for v, f, b in zip(values, fixed, bounds):
+        model = model + model_cls(**v, fixed=f, bounds=b)
+    ref = fitting.LevMarLSQFitter()(model, x, y, inplace=True)
+    return x, y, values, fixed, bounds, ref
+
+
+@pytest.mark.parametrize("numerical", [False, True])
+def test_fit_profiles_as_astropy(numerical):
+    from megaradrp.processing.modeldesc.gaussbox import GaussBox
+    from megaradrp.processing.modelmap import fit_profiles
+
+    class NoDeriv(GaussBox):
+        fit_deriv = None
+
+    model_cls = NoDeriv if numerical else GaussBox
+    x, y, values, fixed, bounds, ref = _local_case(model_cls)
+    fitted, bg = fit_profiles(model_cls, x, y, values, fixed, bounds, fit_background=True)
+    tol = 1e-6 if numerical else 1e-9
+    assert bg == pytest.approx(ref.amplitude_0.value, abs=tol)
+    for k, fv in enumerate(fitted, 1):
+        for name in ("amplitude", "mean", "stddev"):
+            assert fv[name] == pytest.approx(getattr(ref, f"{name}_{k}").value, rel=tol, abs=tol)
+        assert fv["stddev"] >= 1.4
+
+
+def test_gaussbox_as_numina():
+    from numina.modeling.gaussbox import GaussBox as NuminaGaussBox
+    from megaradrp.processing.modeldesc.gaussbox import GaussBox
+
+    x = np.arange(-20.0, 21.0)
+    args = (3.0, 0.3, 1.2, 0.5)
+    assert np.allclose(GaussBox.evaluate(x, *args), NuminaGaussBox.evaluate(x, *args), rtol=1e-12, atol=1e-15)
+    for a, b in zip(GaussBox.fit_deriv(x, *args), NuminaGaussBox.fit_deriv(x, *args)):
+        assert np.allclose(a, b, rtol=1e-12, atol=1e-15)
+
+
+def test_calc1d_model_skip_last_loop():
+    valid = list(range(101, 131))
+    centers = 6.33 * np.array(valid, dtype=float)
+    column = gaussbox_column(centers, np.linspace(80.0, 120.0, len(valid)), 1.7) + 2.0
+    desc = GaussBoxModelDescription(sigma=1.5)
+    kwargs = dict(nloop=2, fit_background=True, width_limits=(0.8, 3.5), smooth_widths=2)
+    np.random.seed(5)
+    full = calc1d_model(desc, column, centers, valid, 0, **kwargs)
+    np.random.seed(5)
+    fast = calc1d_model(desc, column, centers, valid, 0, refit_amplitudes=False, **kwargs)
+    for f in valid:
+        assert fast[f]["mean"] == full[f]["mean"]
+        assert fast[f]["stddev"] == full[f]["stddev"]
+
+
+def test_calc1d_model_seed():
+    valid = list(range(101, 121))
+    centers = 6.33 * np.array(valid, dtype=float)
+    column = gaussbox_column(centers, np.linspace(80.0, 120.0, len(valid)), 1.7) + 2.0
+    desc = GaussBoxModelDescription(sigma=1.5)
+    kwargs = dict(nloop=2, fit_background=True, width_limits=(0.8, 3.5), smooth_widths=2, seed=7)
+    np.random.seed(1)
+    first = calc1d_model(desc, column, centers, valid, 0, **kwargs)
+    np.random.seed(2)
+    second = calc1d_model(desc, column, centers, valid, 0, **kwargs)
+    # the global random state does not matter
+    for f in valid:
+        assert first[f] == second[f]
