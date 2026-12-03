@@ -28,6 +28,7 @@ The ramp convolved with the Gaussian has a closed form with the antiderivatives 
 """
 
 from collections.abc import Sequence  # for typing
+import logging
 
 from astropy.modeling import Fittable1DModel, Parameter
 import numpy as np
@@ -35,6 +36,7 @@ from scipy.special import ndtr
 
 from .base import ModelDescription
 
+_logger = logging.getLogger(__name__)
 _SQ2PI = np.sqrt(2 * np.pi)
 # below this tail length (pixels) the ramp is a point, the profile is the Gaussian
 _MIN_LEN = 1e-3
@@ -186,13 +188,20 @@ class GaussBoxTailModelDescription(ModelDescription):
     off against each other and against the light of the neighbouring fibers.
 
     With all the fibers lit, the tail of a fiber over the next one is the same as more light of the
-    next one, and the fit does not find it. The shape of the tail can then be given, measured
-    elsewhere (for example at the edges of the gaps between boxes, where one side of the profile is
-    dark), with `tail`: rows (fibid, tail_frac, tail_len) or (fibid, tail_frac, tail_len, shift),
-    knots along the slit sorted by fiber, interpolated linearly for each fiber (constant beyond the
-    first and the last). The tail is then fixed and only the amplitude and the width are fitted;
-    `shift` moves the centre `mean` from the trace (the traces follow the maximum of the profile,
-    which a tail moves towards its side).
+    next one, and the fit does not find it. The shape of the tail can then be given with `tail`, and
+    it is fixed: only the amplitude and the width are fitted. `tail` is one of
+
+    - rows (fibid, tail_frac, tail_len) or (fibid, tail_frac, tail_len, shift), knots along the slit
+      sorted by fiber, the same in all the columns;
+    - a table of knots in fibers and columns: {"fibers": [...], "columns": [...], "tail_frac": ...,
+      "tail_len": ..., "shift": ...}, each of the last three with a row per fiber and a value per
+      column ("shift" optional), as written by megaradrp.processing.tailgaps.tail_table;
+    - "auto": the table is measured at the edges of the gaps between boxes of the image itself, where
+      one side of the profile is dark (`prepare`, megaradrp.processing.tailgaps), in `tail_bands`
+      columns.
+
+    The knots are interpolated linearly, constant beyond the first and the last. `shift` moves the
+    centre `mean` from the trace.
     """
 
     width_param = "stddev"
@@ -204,7 +213,17 @@ class GaussBoxTailModelDescription(ModelDescription):
     # absolute initial length of the tail, pixels
     init_tail_len = 1.0
 
-    def __init__(self, fixed_center=True, sigma=3.0, tail_frac=0.2, max_tail_len=10.0, max_tail_frac=0.9, tail=None):
+    def __init__(
+        self,
+        fixed_center=True,
+        sigma=3.0,
+        tail_frac=0.2,
+        max_tail_len=10.0,
+        max_tail_frac=0.9,
+        tail=None,
+        tail_bands=None,
+        tail_shift=False,
+    ):
         super().__init__(
             "gaussboxtail",
             GaussBoxTail,
@@ -217,28 +236,94 @@ class GaussBoxTailModelDescription(ModelDescription):
         self.tail_frac = tail_frac
         self.max_tail_len = max_tail_len
         self.max_tail_frac = max_tail_frac
+        self.tail_bands = tail_bands
+        self.tail_shift = tail_shift
+        self.tail_auto = False
         self.tail = None
-        if tail is not None:
+        if isinstance(tail, str):
+            if tail != "auto":
+                raise ValueError(f"tail must be a table or 'auto', not {tail!r}")
+            self.tail_auto = True
+        elif tail is not None:
+            self.set_tail(tail)
+        if self.tail_auto:
+            self.smooth_params = ("stddev",)
+            self.needs_prepare = True
+
+    def set_tail(self, tail):
+        """Fix the tail: rows (fibid, tail_frac, tail_len[, shift]) or a table of fibers x columns"""
+        if isinstance(tail, dict):
+            fibers = np.asarray(tail["fibers"], dtype=float)
+            columns = np.asarray(tail["columns"], dtype=float)
+            shape = (len(fibers), len(columns))
+            planes = []
+            for name in ("tail_frac", "tail_len", "shift"):
+                plane = np.asarray(tail.get(name, np.zeros(shape)), dtype=float)
+                if plane.shape != shape:
+                    raise ValueError(f"tail {name} must have a row per fiber and a value per column {shape}")
+                planes.append(plane)
+            values = np.stack(planes, axis=-1)
+        else:
             table = np.atleast_2d(np.asarray(tail, dtype=float))
             if table.shape[1] not in (3, 4) or len(table) == 0:
                 raise ValueError("tail must have rows (fibid, tail_frac, tail_len[, shift])")
-            if np.any(np.diff(table[:, 0]) <= 0):
-                raise ValueError("the fibers of tail must be increasing")
             if table.shape[1] == 3:
                 table = np.column_stack([table, np.zeros(len(table))])
-            self.tail = table
-            # the tail is fixed: only the width is smoothed
-            self.smooth_params = ("stddev",)
+            fibers = table[:, 0]
+            columns = np.array([0.0])
+            values = table[:, None, 1:]
+        if len(fibers) == 0 or np.any(np.diff(fibers) <= 0):
+            raise ValueError("the fibers of tail must be increasing")
+        if np.any(np.diff(columns) <= 0):
+            raise ValueError("the columns of tail must be increasing")
+        # knots in fibers, in columns, and (tail_frac, tail_len, shift) at each
+        self.tail = (fibers, columns, values)
+        # the tail is fixed: only the width is smoothed
+        self.smooth_params = ("stddev",)
 
-    def tail_of(self, fibid):
-        """The fixed (tail_frac, tail_len, shift) of a fiber, interpolated in the table `tail`"""
-        return tuple(float(np.interp(fibid, self.tail[:, 0], self.tail[:, k])) for k in (1, 2, 3))
+    def tail_of(self, fibid, col=None):
+        """The fixed (tail_frac, tail_len, shift) of a fiber in a column, interpolated in `tail`"""
+        fibers, columns, values = self.tail
+        at_fiber = np.array(
+            [[np.interp(fibid, fibers, values[:, j, k]) for k in range(3)] for j in range(len(columns))]
+        )
+        if len(columns) == 1:
+            return tuple(float(v) for v in at_fiber[0])
+        if col is None:
+            raise ValueError("the tail depends on the column: col is needed")
+        return tuple(float(np.interp(col, columns, at_fiber[:, k])) for k in range(3))
 
-    def init_values_per_profile(self, column: np.array, centers: Sequence[float], fibers: Sequence[int]) -> dict:
-        current = super().init_values_per_profile(column, centers, fibers)
+    def prepare(self, data, tracemap, pool=None, logger=None):
+        """With tail="auto", measure the table of the tail at the gaps between boxes of the image
+
+        Returns the table, or None if the tail is not measured.
+        """
+        if not self.tail_auto:
+            return None
+        from megaradrp.processing.tailgaps import BAND_COLUMNS, measure_tail_table
+
+        logger = logger or _logger
+        bands = self.tail_bands or BAND_COLUMNS
+        table, measures = measure_tail_table(data, tracemap, band_columns=bands, use_shift=self.tail_shift, pool=pool)
+        measured = [f for f, row in zip(table["fibers"], table["tail_frac"]) if any(v > 0 for v in row)]
+        if not measured:
+            logger.warning("no tail measured at the gaps between boxes (%d fits): the tail is zero", len(measures))
+        else:
+            logger.info(
+                "tail measured at the gaps between boxes (%d fits), knots at fibers %s", len(measures), measured
+            )
+        self.set_tail(table)
+        return table
+
+    def init_values_per_profile(
+        self, column: np.array, centers: Sequence[float], fibers: Sequence[int], col: int | None = None
+    ) -> dict:
+        current = super().init_values_per_profile(column, centers, fibers, col=col)
+        if self.tail_auto and self.tail is None:
+            raise ValueError("tail='auto' is measured with prepare() before the fit")
         if self.tail is not None:
             for fibid, values in current.items():
-                frac, length, shift = self.tail_of(fibid)
+                frac, length, shift = self.tail_of(fibid, col)
                 values["tail_frac"] = frac
                 values["tail_len"] = length
                 values["mean"] = values["mean"] + shift
@@ -267,7 +352,7 @@ class GaussBoxTailModelDescription(ModelDescription):
         result = {"hpix": True}
         if self.fixed_center:
             result["mean"] = True
-        if self.tail is not None:
+        if self.tail is not None or self.tail_auto:
             result["tail_frac"] = True
             result["tail_len"] = True
         return result

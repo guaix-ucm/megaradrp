@@ -142,6 +142,25 @@ def test_modelmap_processes(run_recipe, monkeypatch):
     assert used == [6, 1]
 
 
+def test_modelmap_auto_tail(run_recipe, tmp_path, monkeypatch, caplog):
+    """With tail="auto" the tail is measured before the fit; this trace map has no gaps"""
+    monkeypatch.chdir(tmp_path)
+    caplog.set_level(logging.INFO)
+    fitted = []
+
+    def fit_model(model_obj, data, tracemap, cols, processes, fit_kwargs=None):
+        fitted.append(model_obj.tail)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(modelmap, "fit_model", fit_model)
+    with pytest.raises(RuntimeError):
+        run_recipe(ModelMapRecipe(intermediate_results=True), model="gaussboxtail", model_kwargs={"tail": "auto"})
+    # the model is fitted with the measured (zero) tail
+    assert fitted[0] is not None and not fitted[0][2].any()
+    assert "no tail measured at the gaps between boxes" in caplog.text
+    assert (tmp_path / "model_prepare.json").exists()
+
+
 def test_column_to_fit():
     data = numpy.arange(10.0) * numpy.ones((3, 1))
     assert numpy.all(column_to_fit(data, 5) == 5)

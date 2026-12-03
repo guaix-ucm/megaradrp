@@ -1,0 +1,235 @@
+#
+# Copyright 2026 Universidad Complutense de Madrid
+#
+# This file is part of Megara DRP
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+# License-Filename: LICENSE.txt
+#
+
+"""Tail of the fiber profiles measured at the gaps between the boxes of the pseudo-slit
+
+Towards the ends of the pseudo-slit the profiles have a tail on one side, pointing to the centre
+of the slit (see megaradrp.processing.modeldesc.gaussboxtail). With all the fibers lit, a fit of
+the profiles cannot tell the tail of a fiber from the light of the next one. At a gap between two
+boxes, the side of the profile of the fiber next to the gap is dark: there the tail is measured.
+
+In a block of a few columns around each gap, the rows are averaged over the columns (the traces
+move much less than a pixel across the block) and the four fibers at each side of the gap are
+fitted with GaussBoxTail profiles, with free amplitudes and centres (+-0.5 pixels from the trace),
+a width and a tail common to the four fibers of each side, and a constant background. The tail
+that points to the centre of the slit is the one on the side of the gap: that of the fiber below
+the gap in the lower part of the slit, that of the fiber above the gap in the upper part.
+
+The table of the tail has knots at those fibers, in bands of columns, and knots with no tail at
+the ends of the central third of the slit, where the profiles are about symmetric (the ramp
+describes there the core, not a tail).
+"""
+
+import logging
+
+import numpy as np
+from scipy.optimize import least_squares
+
+from megaradrp.processing.modeldesc.gaussboxtail import gauss_box_tail_deriv, gauss_box_tail_model
+
+_logger = logging.getLogger(__name__)
+
+# columns at the centre of the bands, blocks of NCOL columns at these offsets from them
+BAND_COLUMNS = (300, 800, 1300, 1800, 2300, 2800, 3300, 3800)
+BLOCK_OFFSETS = (-25, 0, 25)
+NCOL = 5
+# fibers at each side of the gap in each fit
+NSIDE = 4
+# a measure whose centre moves this far from the trace (the fit allows 0.5) is not used: the core
+# shifts and a short, strong tail makes up for it; neither is one with the tail fraction at its bound
+MAX_SHIFT = 0.25
+MAX_FRAC = 0.9
+# approximate noise of the reduced image (ADU): gain and readout variance, for the weights
+GAIN, RON2 = 1.5, 4.0
+
+
+def gap_fibers(tracemap):
+    """Fibers f such that f and f + 1 are in different boxes, with NSIDE valid fibers of the same
+    box at each side of the gap"""
+    fibers = {f.fibid: f for f in tracemap.contents if f.valid}
+    out = []
+    for fibid in sorted(fibers):
+        side = range(fibid - NSIDE + 1, fibid + NSIDE + 1)
+        if not all(g in fibers for g in side):
+            continue
+        low = {fibers[g].boxid for g in range(fibid - NSIDE + 1, fibid + 1)}
+        high = {fibers[g].boxid for g in range(fibid + 1, fibid + NSIDE + 1)}
+        if len(low) == 1 and len(high) == 1 and low != high:
+            out.append(fibid)
+    return out
+
+
+def gap_side(fibid, nfibers):
+    """Side of the gap after fibid where the tail points to the gap, and the fiber of the knot
+
+    In the lower third of the slit the fiber below the gap (its tail towards +y), in the upper third
+    the fiber above the gap (towards -y); None in the central third, where there is no tail.
+    """
+    if fibid < nfibers / 3.0:
+        return "below", fibid
+    if fibid + 1 > 2 * nfibers / 3.0:
+        return "above", fibid + 1
+    return None
+
+
+def _cut(data, fibers, fibid, x0):
+    """Rows around the gap after fibid, averaged over NCOL columns from x0: distances of the rows to
+    the trace of fibid, values, and the distances of the traces of the 2 NSIDE fibers"""
+    xc = x0 + 0.5 * (NCOL - 1)
+    yf = fibers[fibid].polynomial(xc)
+    cen = {g: float(fibers[g].polynomial(xc) - yf) for g in range(fibid - NSIDE + 1, fibid + NSIDE + 1)}
+    lo, hi = cen[fibid - NSIDE + 2] - 2, cen[fibid + NSIDE - 1] + 2
+    rows = np.arange(int(np.floor(yf + lo)), int(np.ceil(yf + hi)) + 1)
+    rows = rows[(rows >= 0) & (rows < data.shape[0])]
+    return rows - yf, data[rows, x0 : x0 + NCOL].mean(axis=1), cen
+
+
+def fit_gap(d, v, cen):
+    """Fit the fibers of both sides of a gap; returns the width, tail fraction and signed tail length
+    of the fibers below and above the gap, the shifts of the centres of the two fibers next to the
+    gap and the reduced chi2"""
+    order = sorted(cen)
+    nf = len(order)
+    below = np.array([g in order[: nf // 2] for g in order])
+    var = (RON2 + np.maximum(v, 0) / GAIN) / NCOL
+    w = 1 / np.sqrt(var)
+    xx = d[:, None]
+    centres = np.array([cen[g] for g in order])
+
+    def shapes(p):
+        sb, fb, lb, sa, fa, la = p[2 * nf : 2 * nf + 6]
+        return np.where(below, sb, sa), np.where(below, fb, fa), np.where(below, lb, la)
+
+    def res(p):
+        s, fr, length = shapes(p)
+        m = gauss_box_tail_model(xx, p[:nf], centres + p[nf : 2 * nf], s, fr, length, 0.5).sum(axis=1)
+        return (m + p[-1] - v) * w
+
+    def jac(p):
+        s, fr, length = shapes(p)
+        da, dm, ds, dfr, dl, _ = gauss_box_tail_deriv(xx, p[:nf], centres + p[nf : 2 * nf], s, fr, length, 0.5)
+        J = np.zeros((d.size, p.size))
+        J[:, :nf] = da
+        J[:, nf : 2 * nf] = dm
+        for k, sel in ((0, below), (3, ~below)):
+            J[:, 2 * nf + k] = ds[:, sel].sum(axis=1)
+            J[:, 2 * nf + k + 1] = dfr[:, sel].sum(axis=1)
+            J[:, 2 * nf + k + 2] = dl[:, sel].sum(axis=1)
+        J[:, -1] = 1.0
+        return J * w[:, None]
+
+    a0 = [max(np.interp(c, d, v), 1.0) * 2.5 for c in centres]
+    lob = np.r_[np.zeros(nf), -0.5 * np.ones(nf), 0.6, 0.0, -10, 0.6, 0.0, -10, -np.inf]
+    hib = np.r_[np.full(nf, np.inf), 0.5 * np.ones(nf), 3.5, 0.95, 10, 3.5, 0.95, 10, np.inf]
+    best = None
+    # the tails of the two sides start pointing to the gap, away from it, and short
+    for lb0, la0 in ((3.0, -3.0), (6.0, 1.0), (-1.0, -6.0), (1.0, -1.0)):
+        p0 = np.r_[a0, np.zeros(nf), 1.2, 0.2, lb0, 1.2, 0.2, la0, max(v.min(), 0)]
+        r = least_squares(res, p0, jac=jac, bounds=(lob, hib), x_scale="jac", max_nfev=500)
+        if best is None or r.cost < best.cost:
+            best = r
+    p = best.x
+    chi2 = float(2 * best.cost / max(d.size - p.size, 1))
+    return {
+        "below": tuple(float(x) for x in p[2 * nf : 2 * nf + 3]),
+        "above": tuple(float(x) for x in p[2 * nf + 3 : 2 * nf + 6]),
+        "shift_below": float(p[nf + nf // 2 - 1]),
+        "shift_above": float(p[nf + nf // 2]),
+        "chi2": chi2,
+    }
+
+
+def _fit_task(args):
+    d, v, cen, meta = args
+    out = fit_gap(d, v, cen)
+    out.update(meta)
+    return out
+
+
+def measure_gaps(data, tracemap, band_columns=BAND_COLUMNS, pool=None):
+    """Fit the gaps between boxes of the image in blocks around band_columns; list of dicts
+
+    The gaps in the central third of the slit, with no tail, are not fitted.
+    """
+    fibers = {f.fibid: f for f in tracemap.contents if f.valid}
+    tasks = []
+    for fibid in gap_fibers(tracemap):
+        if gap_side(fibid, tracemap.total_fibers) is None:
+            continue
+        side = range(fibid - NSIDE + 1, fibid + NSIDE + 1)
+        for band in band_columns:
+            for off in BLOCK_OFFSETS:
+                x0 = band + off
+                if x0 < 0 or x0 + NCOL > data.shape[1]:
+                    continue
+                if any(fibers[g].start > x0 or fibers[g].stop < x0 + NCOL for g in side):
+                    continue
+                # the cuts here: only the short vectors go to the processes
+                d, v, cen = _cut(data, fibers, fibid, x0)
+                tasks.append((d, v, cen, {"fibid": fibid, "x0": x0, "band": band}))
+    _logger.debug("fitting %d blocks at the gaps", len(tasks))
+    if pool is None:
+        return [_fit_task(t) for t in tasks]
+    return pool.map(_fit_task, tasks)
+
+
+def tail_table(measures, nfibers, use_shift=False):
+    """Table of the tail (fibers x columns) for GaussBoxTailModelDescription from measure_gaps
+
+    The knots are the fibers next to the gaps on the side of the tail (gap_side); the central third
+    has knots with no tail at its ends. In each band, the median of the blocks whose tail points to
+    the gap, whose centre stays near the trace (MAX_SHIFT) and whose tail fraction is below MAX_FRAC.
+    A knot without a measure in a band takes the value interpolated from the other bands; knots with
+    fewer than two bands are left out.
+    """
+    split_low, split_high = nfibers / 3.0, 2 * nfibers / 3.0
+    bands = sorted({m["band"] for m in measures})
+    per_knot = {}
+    for m in measures:
+        side = gap_side(m["fibid"], nfibers)
+        if side is None:
+            continue
+        name, knot = side
+        _, frac, length = m[name]
+        shift = m["shift_" + name]
+        # the tail must point to the gap
+        ok_sign = length > 0 if name == "below" else length < 0
+        if not ok_sign or abs(shift) >= MAX_SHIFT or frac >= MAX_FRAC:
+            continue
+        per_knot.setdefault(knot, {}).setdefault(m["band"], []).append((frac, length, shift if use_shift else 0.0))
+    knots, values = [], []
+    for knot in sorted(per_knot):
+        meds = {b: np.median(np.array(v), axis=0) for b, v in per_knot[knot].items()}
+        if len(meds) < 2:
+            continue
+        have = sorted(meds)
+        row = np.array([[np.interp(b, have, [meds[h][k] for h in have]) for k in range(3)] for b in bands])
+        knots.append(knot)
+        values.append(row)
+    centre = [int(np.floor(split_low)), int(np.ceil(split_high))]
+    for c in centre:
+        if c not in knots:
+            knots.append(c)
+            values.append(np.zeros((len(bands), 3)))
+    order = np.argsort(knots)
+    knots = [int(knots[i]) for i in order]
+    grid = np.array([values[i] for i in order])
+    return {
+        "fibers": knots,
+        "columns": [int(b) for b in bands],
+        "tail_frac": np.round(grid[:, :, 0], 5).tolist(),
+        "tail_len": np.round(grid[:, :, 1], 4).tolist(),
+        "shift": np.round(grid[:, :, 2], 4).tolist(),
+    }
+
+
+def measure_tail_table(data, tracemap, band_columns=BAND_COLUMNS, use_shift=False, pool=None):
+    """Measure the tail at the gaps of the image and build its table (see tail_table)"""
+    measures = measure_gaps(data, tracemap, band_columns=band_columns, pool=pool)
+    return tail_table(measures, tracemap.total_fibers, use_shift=use_shift), measures

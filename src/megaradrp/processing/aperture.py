@@ -23,6 +23,43 @@ import numina.processing
 
 _logger = logging.getLogger(__name__)
 
+# temperature difference (K) between an image and a model map with a tail above which the tail may differ
+TAIL_MAX_DTEMP = 3.0
+
+
+def _night(date_obs):
+    """The night of an observation: the date at the start of the night (dates from noon to noon)"""
+    try:
+        when = datetime.datetime.fromisoformat(str(date_obs))
+    except ValueError:
+        return None
+    return (when - datetime.timedelta(hours=12)).date()
+
+
+def check_model_conditions(trace_repr, header, max_dtemp=TAIL_MAX_DTEMP):
+    """Differences between the conditions of the image and those of a model map with a tail
+
+    The tail of the profiles (model gaussboxtail) changes with the temperature of the instrument:
+    within a night the focus follows the temperature and keeps it, but the model map should be of
+    the same night and of a temperature within `max_dtemp` K of the image (SENTEMP4).
+    Returns the differences found, as messages; none for other models or trace maps.
+    """
+    models = [m for m in getattr(trace_repr, "contents", []) if m.valid and isinstance(getattr(m, "model", None), dict)]
+    if not any(m.model.get("model_name") == "gaussboxtail" for m in models):
+        return []
+    problems = []
+    origin = getattr(trace_repr, "meta_info", {}).get("origin", {})
+    night_model, night_image = _night(origin.get("date_obs")), _night(header.get("DATE-OBS"))
+    if night_model and night_image and night_model != night_image:
+        problems.append(f"the model map is of the night {night_model}, the image of {night_image}")
+    temp_model, temp_image = getattr(trace_repr, "tags", {}).get("temp"), header.get("SENTEMP4")
+    # a temperature of 0 K is the default of a missing keyword
+    if temp_model is not None and temp_image and temp_model > -273:
+        dtemp = temp_image - 273.15 - temp_model
+        if abs(dtemp) > max_dtemp:
+            problems.append(f"the temperature of the image differs by {dtemp:+.1f} K from the model map (SENTEMP4)")
+    return problems
+
 
 def apextract(data, trace):
     """Extract apertures."""
@@ -179,6 +216,8 @@ class ApertureExtractor(numina.processing.Corrector):
         if hasattr(self.trace_repr, "aper_extract"):
             simple = False
             method_name = "advanced"
+            for problem in check_model_conditions(self.trace_repr, img[0].header):
+                _logger.warning("the tail of the profiles may differ in image %s: %s", imgid, problem)
 
         if simple:
             _logger.debug("simple aperture extraction")

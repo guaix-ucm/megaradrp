@@ -99,7 +99,7 @@ def calc1d_model(
     # 'current' contains the values of the parameters
     # for each fiber
     # it is initially filled with initial values
-    current = model_desc.init_values_per_profile(column, centers, valid)
+    current = model_desc.init_values_per_profile(column, centers, valid, col=col)
 
     # total fits is 2 * lateral + 1
     total = reject + lateral

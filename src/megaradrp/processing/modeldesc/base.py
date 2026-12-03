@@ -31,12 +31,16 @@ class ModelDescription(metaclass=abc.ABCMeta):
         If true, the limit of evaluations of each local fit grows with the
         number of free parameters, as in scipy.optimize.leastsq; if false,
         the default limit of the astropy fitter (100).
+    needs_prepare
+        If true, `prepare` measures something on the image before the fit,
+        and the recipe gives it a pool of processes.
     """
 
     width_param = None
     smooth_params = ()
     support = 10
     scale_maxiter = False
+    needs_prepare = False
 
     def __init__(self, name, model_cls, fixed_center=True, params_fit=None, params_save=None, deg_save=None):
         self.model_cls = model_cls
@@ -75,11 +79,23 @@ class ModelDescription(metaclass=abc.ABCMeta):
         """Compute initial values for the parameters of the model"""
         raise NotImplementedError
 
-    def init_values_per_profile(self, column: np.array, centers: Sequence[float], fibers: Sequence[int]) -> dict:
+    def prepare(self, data, tracemap, pool=None, logger=None):
+        """Measure on the image what the model needs before the fit of the columns
+
+        Called by the model map recipe with the reduced image and the trace map; `pool`
+        (optional) has a map method. Returns what was measured, or None (nothing by default).
+        """
+        return None
+
+    def init_values_per_profile(
+        self, column: np.array, centers: Sequence[float], fibers: Sequence[int], col: int | None = None
+    ) -> dict:
         """Rearrange the parameters of the profiles.
 
         Convert a dictionary with Np key parameters, with Nf values each
-        into a dictionary with Nf keys and Np parameters each.
+        into a dictionary with Nf keys and Np parameters each. `col` is
+        the column of the image, for models whose initial or fixed values
+        depend on it.
         """
         vals1 = self.init_values(column, centers)
 

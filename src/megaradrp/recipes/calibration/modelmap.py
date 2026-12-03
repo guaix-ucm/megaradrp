@@ -10,6 +10,7 @@
 """Trace model recipe for Megara"""
 
 import copy
+import json
 import logging
 import os
 import multiprocessing as mp
@@ -76,9 +77,18 @@ class ModelMapRecipe(MegaraBaseRecipe):
       the profiles have such a tail, pointing to the centre of the slit,
       that reaches the next fiber with a few per cent of the peak in some
       gratings. With all the fibers lit, the fit cannot tell that tail from
-      the light of the next fiber: the tail can be given, measured elsewhere,
-      in `model_kwargs` as {"tail": [[fibid, tail_frac, tail_len, shift], ...]}
-      (see GaussBoxTailModelDescription), and is then fixed.
+      the light of the next fiber, so the tail is fixed: with
+      `model_kwargs` {"tail": "auto"} it is measured first at the edges of
+      the gaps between boxes of the reduced image, where one side of the
+      profile is dark, in bands of columns (megaradrp.processing.tailgaps;
+      the table is saved as model_prepare.json); or it can be given, as
+      rows [[fibid, tail_frac, tail_len, shift], ...] or as a table of
+      fibers and columns (see GaussBoxTailModelDescription). The tail
+      changes with the temperature of the instrument: within a night the
+      change of focus with the temperature compensates most of it, but the
+      model map should be of the same night as the images it extracts (the
+      extraction warns otherwise, or if their temperatures differ by more
+      than 3 K, megaradrp.processing.aperture.check_model_conditions).
     - moffat: a Moffat profile.
     - skewnormal: a skew-normal profile (a skewed core, with gaussian tails)
       integrated over the pixel, of maximum `mean`, scale `stddev` and shape
@@ -235,6 +245,16 @@ class ModelMapRecipe(MegaraBaseRecipe):
         objpath = config[model_name]
         model_class = import_object(objpath)
         model_obj = model_class(**model_kwargs)
+
+        # what the model measures on the image before the fit (the tail of gaussboxtail with tail="auto")
+        if processes > 1 and model_obj.needs_prepare:
+            with logging_pool(processes) as pool:
+                prepared = model_obj.prepare(data, tracemap, pool=pool, logger=self.logger)
+        else:
+            prepared = model_obj.prepare(data, tracemap, logger=self.logger)
+        if prepared is not None and self.intermediate_results:
+            with open("model_prepare.json", "w") as fh:
+                json.dump(prepared, fh, indent=1)
 
         # Perform fitting with multiprocessing
         fit_kwargs = {
