@@ -89,25 +89,38 @@ def test_tail_table_selection():
     measures = [
         # lower third: the tail of the fiber below the gap, towards it
         _measure(10, 100, (1.2, 0.3, 4.0), (1.2, 0.0, 0.0)),
-        _measure(10, 300, (1.2, 0.1, 2.0), (1.2, 0.0, 0.0)),
-        # a tail away from the gap, a centre far from the trace and a fraction at the bound are not used
+        _measure(10, 300, (1.2, 0.1, 3.5), (1.2, 0.0, 0.0)),
+        _measure(30, 100, (1.2, 0.2, 5.0), (1.2, 0.0, 0.0)),
+        # not used: a tail away from the gap, a centre far from the trace, a fraction at the bound and a
+        # short tail; the knot is left out
         _measure(20, 100, (1.2, 0.3, -4.0), (1.2, 0.0, 0.0)),
-        _measure(20, 300, (1.2, 0.3, 4.0), (1.2, 0.0, 0.0), shift=0.3),
-        _measure(20, 300, (1.2, 0.93, 1.5), (1.2, 0.0, 0.0)),
+        _measure(20, 300, (1.2, 0.3, 4.0), (1.2, 0.0, 0.0), shift=0.2),
+        _measure(20, 300, (1.2, 0.93, 4.0), (1.2, 0.0, 0.0)),
+        _measure(20, 300, (1.2, 0.3, 2.0), (1.2, 0.0, 0.0)),
         # the centre is not measured
         _measure(50, 100, (1.2, 0.3, 4.0), (1.2, 0.3, -4.0)),
-        # upper third: the knot is the fiber above the gap; one band only is not enough
-        _measure(80, 100, (1.2, 0.0, 0.0), (1.2, 0.2, -3.0), shift=0.1),
-        _measure(90, 300, (1.2, 0.0, 0.0), (1.2, 0.2, -3.0), shift=0.1),
-        _measure(90, 100, (1.2, 0.0, 0.0), (1.2, 0.1, -1.0), shift=0.2),
+        # upper third: the knot is the fiber above the gap
+        _measure(80, 100, (1.2, 0.0, 0.0), (1.2, 0.25, -3.5), shift=0.1),
+        _measure(80, 500, (1.2, 0.0, 0.0), (1.2, 0.3, -5.0), shift=0.1),
+        _measure(90, 300, (1.2, 0.0, 0.0), (1.2, 0.2, -4.0), shift=0.12),
+        _measure(90, 100, (1.2, 0.0, 0.0), (1.2, 0.1, -1.0), shift=0.1),
     ]
     table = tail_table(measures, 100, use_shift=True)
-    assert table["fibers"] == [10, 33, 67, 91]
-    assert table["columns"] == [100, 300]
-    assert table["tail_frac"] == [[0.3, 0.1], [0, 0], [0, 0], [0.1, 0.2]]
-    assert table["tail_len"] == [[4.0, 2.0], [0, 0], [0, 0], [-1.0, -3.0]]
-    assert table["shift"][3] == [0.2, 0.1]
-    assert tail_table(measures, 100)["shift"][3] == [0, 0]
+    assert table["fibers"] == [10, 30, 33, 67, 81, 91]
+    assert table["columns"] == [100, 300, 500]
+    # a band without measures takes the value of the other knots of the third in that band, or if
+    # none has it, of the other bands of the knot
+    assert table["tail_frac"] == [
+        [0.3, 0.1, 0.1],
+        [0.2, 0.1, 0.1],
+        [0, 0, 0],
+        [0, 0, 0],
+        [0.25, 0.2, 0.3],
+        [0.25, 0.2, 0.3],
+    ]
+    assert table["tail_len"] == [[4, 3.5, 3.5], [5, 3.5, 3.5], [0, 0, 0], [0, 0, 0], [-3.5, -4, -5], [-3.5, -4, -5]]
+    assert table["shift"][4] == [0.1, 0.12, 0.1]
+    assert tail_table(measures, 100)["shift"][4] == [0, 0, 0]
 
 
 def test_tail_grid():

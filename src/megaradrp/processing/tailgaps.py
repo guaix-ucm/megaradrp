@@ -41,10 +41,14 @@ BLOCK_OFFSETS = (-25, 0, 25)
 NCOL = 5
 # fibers at each side of the gap in each fit
 NSIDE = 4
-# a measure whose centre moves this far from the trace (the fit allows 0.5) is not used: the core
-# shifts and a short, strong tail makes up for it; neither is one with the tail fraction at its bound
-MAX_SHIFT = 0.25
+# limits of the measures that are used. In a degenerate fit the core moves from the trace (the fit
+# allows 0.5 pixels) and a short, strong tail makes up for it; the good fits stay within 0.1 pixels.
+# A tail shorter than MIN_LEN pixels widens the core rather than adding a tail.
+MAX_SHIFT = 0.15
 MAX_FRAC = 0.9
+MIN_LEN = 3.0
+# bound of the length of the tail in the fit (pixels)
+MAX_LEN = 10.0
 # approximate noise of the reduced image (ADU): gain and readout variance, for the weights
 GAIN, RON2 = 1.5, 4.0
 
@@ -125,8 +129,8 @@ def fit_gap(d, v, cen):
         return J * w[:, None]
 
     a0 = [max(np.interp(c, d, v), 1.0) * 2.5 for c in centres]
-    lob = np.r_[np.zeros(nf), -0.5 * np.ones(nf), 0.6, 0.0, -10, 0.6, 0.0, -10, -np.inf]
-    hib = np.r_[np.full(nf, np.inf), 0.5 * np.ones(nf), 3.5, 0.95, 10, 3.5, 0.95, 10, np.inf]
+    lob = np.r_[np.zeros(nf), -0.5 * np.ones(nf), 0.6, 0.0, -MAX_LEN, 0.6, 0.0, -MAX_LEN, -np.inf]
+    hib = np.r_[np.full(nf, np.inf), 0.5 * np.ones(nf), 3.5, 0.95, MAX_LEN, 3.5, 0.95, MAX_LEN, np.inf]
     best = None
     # the tails of the two sides start pointing to the gap, away from it, and short
     for lb0, la0 in ((3.0, -3.0), (6.0, 1.0), (-1.0, -6.0), (1.0, -1.0)):
@@ -184,9 +188,10 @@ def tail_table(measures, nfibers, use_shift=False):
 
     The knots are the fibers next to the gaps on the side of the tail (gap_side); the central third
     has knots with no tail at its ends. In each band, the median of the blocks whose tail points to
-    the gap, whose centre stays near the trace (MAX_SHIFT) and whose tail fraction is below MAX_FRAC.
-    A knot without a measure in a band takes the value interpolated from the other bands; knots with
-    fewer than two bands are left out.
+    the gap, is not shorter than MIN_LEN, has a fraction below MAX_FRAC and whose centre stays near
+    the trace (MAX_SHIFT). A knot without measures in a band takes the value interpolated in that
+    band from the other knots of its third of the slit (constant beyond them); if none has it, from
+    the other bands of the knot. Knots without measures are left out.
     """
     split_low, split_high = nfibers / 3.0, 2 * nfibers / 3.0
     bands = sorted({m["band"] for m in measures})
@@ -196,24 +201,42 @@ def tail_table(measures, nfibers, use_shift=False):
         if side is None:
             continue
         name, knot = side
+        per_knot.setdefault(knot, {"side": name, "bands": {}})
         _, frac, length = m[name]
         shift = m["shift_" + name]
         # the tail must point to the gap
         ok_sign = length > 0 if name == "below" else length < 0
-        if not ok_sign or abs(shift) >= MAX_SHIFT or frac >= MAX_FRAC:
+        if not ok_sign or abs(length) < MIN_LEN or frac >= MAX_FRAC or abs(shift) >= MAX_SHIFT:
             continue
-        per_knot.setdefault(knot, {}).setdefault(m["band"], []).append((frac, length, shift if use_shift else 0.0))
-    knots, values = [], []
-    for knot in sorted(per_knot):
-        meds = {b: np.median(np.array(v), axis=0) for b, v in per_knot[knot].items()}
-        if len(meds) < 2:
-            continue
-        have = sorted(meds)
-        row = np.array([[np.interp(b, have, [meds[h][k] for h in have]) for k in range(3)] for b in bands])
-        knots.append(knot)
-        values.append(row)
-    centre = [int(np.floor(split_low)), int(np.ceil(split_high))]
-    for c in centre:
+        per_knot[knot]["bands"].setdefault(m["band"], []).append((frac, length, shift if use_shift else 0.0))
+    # medians per knot and band, NaN where there are no measures
+    knots = sorted(k for k, v in per_knot.items() if v["bands"])
+    grid = np.full((len(knots), len(bands), 3), np.nan)
+    for i, knot in enumerate(knots):
+        for j, band in enumerate(bands):
+            if band in per_knot[knot]["bands"]:
+                grid[i, j] = np.median(np.array(per_knot[knot]["bands"][band]), axis=0)
+    filled = grid.copy()
+    sides = np.array([per_knot[k]["side"] for k in knots])
+    # the missing bands, from the other knots of the same third in that band
+    for side in ("below", "above"):
+        rows = np.flatnonzero(sides == side)
+        for j in range(len(bands)):
+            have = rows[~np.isnan(grid[rows, j, 0])]
+            if have.size == 0:
+                continue
+            for i in rows:
+                if np.isnan(grid[i, j, 0]):
+                    for k in range(3):
+                        filled[i, j, k] = np.interp(knots[i], [knots[h] for h in have], grid[have, j, k])
+    # and the bands that no knot of the third has, from the other bands of the knot
+    for i in range(len(knots)):
+        have = np.flatnonzero(~np.isnan(filled[i, :, 0]))
+        for k in range(3):
+            filled[i, :, k] = np.interp(bands, [bands[h] for h in have], filled[i, have, k])
+    knots = list(knots)
+    values = list(filled)
+    for c in (int(np.floor(split_low)), int(np.ceil(split_high))):
         if c not in knots:
             knots.append(c)
             values.append(np.zeros((len(bands), 3)))
