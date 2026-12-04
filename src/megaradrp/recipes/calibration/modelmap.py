@@ -68,9 +68,6 @@ class ModelMapRecipe(MegaraBaseRecipe):
     chosen with `model`, from those of megaradrp.processing.modeldesc.config:
 
     - gaussbox (default): a gaussian convolved with a square (the pixel).
-    - gaussbox2: two gaussians convolved with a square, a core and a second
-      component with a fraction `frac2` of the flux, shifted `shift2` and of
-      width `stddev2` (a skewed core, or a wider image to one side).
     - gaussboxtail: gaussbox with a tail on one side, a linear ramp of
       signed length `tail_len` with a fraction `tail_frac` of the flux,
       convolved with the same gaussian. Towards the ends of the pseudo-slit
@@ -90,9 +87,6 @@ class ModelMapRecipe(MegaraBaseRecipe):
       extraction warns otherwise, or if their temperatures differ by more
       than 3 K, megaradrp.processing.aperture.check_model_conditions).
     - moffat: a Moffat profile.
-    - skewnormal: a skew-normal profile (a skewed core, with gaussian tails)
-      integrated over the pixel, of maximum `mean`, scale `stddev` and shape
-      `alpha`.
 
     The arguments in `model_kwargs` are passed to the description of the
     model (for example `sigma`, the initial width).
@@ -238,7 +232,7 @@ class ModelMapRecipe(MegaraBaseRecipe):
         nfit = data.shape[1]
 
         # initial width of the profiles, for the models that take it
-        model_kwargs = {"sigma": 1.53} if model_name in ("gaussbox", "gaussbox2", "gaussboxtail", "skewnormal") else {}
+        model_kwargs = {"sigma": 1.53} if model_name in ("gaussbox", "gaussboxtail") else {}
         model_kwargs.update(rinput.model_kwargs or {})
         self.logger.info("profile model: %s %s", model_name, model_kwargs)
 

@@ -11,8 +11,6 @@
 
 config = {
     "gaussbox": "megaradrp.processing.modeldesc.gaussbox.GaussBoxModelDescription",
-    "gaussbox2": "megaradrp.processing.modeldesc.gaussbox2.GaussBox2ModelDescription",
     "gaussboxtail": "megaradrp.processing.modeldesc.gaussboxtail.GaussBoxTailModelDescription",
     "moffat": "megaradrp.processing.modeldesc.moffat.MoffatModelDescription",
-    "skewnormal": "megaradrp.processing.modeldesc.skewnormal.SkewNormalModelDescription",
 }
