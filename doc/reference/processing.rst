@@ -12,6 +12,12 @@
 .. automodule:: megaradrp.processing.wavecalibration
    :members:
 
+:mod:`megaradrp.processing.halo` --- Halo of the bright lines
+-------------------------------------------------------------
+
+.. automodule:: megaradrp.processing.halo
+   :members:
+
 :mod:`megaradrp.processing.cube` --- Data cubes
 -----------------------------------------------
 

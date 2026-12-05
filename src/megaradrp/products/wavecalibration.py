@@ -65,7 +65,13 @@ class FiberSolutionArcCalibration:
 
 
 class WavelengthCalibration(BaseStructuredCalibration):
-    """Wavelength Calibration Product"""
+    """Wavelength Calibration Product
+
+    `halo` holds the halo of the bright lines measured in the arc
+    (:mod:`megaradrp.processing.halo`): "amplitude", the fraction of the flux
+    in the halo, and "nlines", the number of lines measured. It is empty in
+    calibrations made before it was measured.
+    """
 
     __tags__ = ["insmode", "vph"]
 
@@ -73,6 +79,7 @@ class WavelengthCalibration(BaseStructuredCalibration):
         super(WavelengthCalibration, self).__init__(instrument)
         self.contents = []
         self.global_offset = nppol.Polynomial([0.0])
+        self.halo = {}
 
     def tag_names(self):
         return ["insmode", "vph"]
@@ -86,12 +93,15 @@ class WavelengthCalibration(BaseStructuredCalibration):
 
         st["contents"] = [val.__getstate__() for val in self.contents]
         st["global_offset"] = self.global_offset.coef
+        if self.halo:
+            st["halo"] = dict(self.halo)
         return st
 
     def __setstate__(self, state):
         super(WavelengthCalibration, self).__setstate__(state)
 
         self.global_offset = nppol.Polynomial(state.get("global_offset", [0.0]))
+        self.halo = dict(state.get("halo", {}))
 
         self.contents = []
         # Handle dictionary

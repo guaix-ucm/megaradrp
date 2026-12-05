@@ -124,6 +124,7 @@ def make_input(continuum_region=None, missing=(5,)):
         master_wlcalib=make_wlcalib(missing=missing),
         master_fiberflat=None,
         extraction_offset=[0.0],
+        halo_correction=False,
         normalize_region=[100, 200],
         continuum_region=continuum_region,
     )

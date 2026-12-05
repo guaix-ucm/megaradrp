@@ -27,6 +27,7 @@ from numina.processing.combine import basic_processing_with_combination
 from numina.array import combine
 
 # Create RSS
+from megaradrp.processing.halo import apply_halo_correction
 from megaradrp.processing.aperture import ApertureExtractor
 from megaradrp.processing.wavecalibration import WavelengthCalibrator
 from megaradrp.processing.fiberflat import (
@@ -600,6 +601,7 @@ class FiberFlatRecipe(MegaraBaseRecipe):
     )
     extraction_offset = Parameter([0.0], "Offset traces for extraction", accept_scalar=True)
     master_wlcalib = reqs.WavelengthCalibrationRequirement()
+    halo_correction = reqs.HaloCorrectionParameter()
 
     # Results
     reduced_image = Result(ProcessedFrame)
@@ -778,6 +780,8 @@ class FiberFlatRecipe(MegaraBaseRecipe):
         """
 
         img = self.process_flat2d(rinput)
+        if rinput.halo_correction:
+            apply_halo_correction(img, rinput.master_wlcalib, logger=self.logger)
         self.save_intermediate_img(img, "reduced_image.fits")
         splitter1 = Splitter()
         calibrator_aper = ApertureExtractor(rinput.master_apertures, self.datamodel, offset=rinput.extraction_offset)

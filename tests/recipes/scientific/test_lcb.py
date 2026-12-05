@@ -145,6 +145,7 @@ def test_base_run(monkeypatch):
         master_fiberflat="fiberflat",
         master_twilight=None,
         extraction_offset=[0.5],
+        halo_correction=False,
     )
     reduced2d, reduced_rss = recipe.base_run(rinput)
 
@@ -186,10 +187,44 @@ def test_base_run_auto_offset(monkeypatch):
         master_fiberflat="fiberflat",
         master_twilight=None,
         extraction_offset="auto",
+        halo_correction=False,
     )
     _, reduced_rss = recipe.base_run(rinput)
     assert offsets == [[-2.1, 1e-4]]
     assert "Extraction offset measured: [-2.1000, 0.0001]" in str(reduced_rss[0].header["HISTORY"])
+
+
+def test_base_run_halo_correction(monkeypatch):
+    """With halo_correction, the halo is removed from the 2D image before it is saved and extracted"""
+    recipe = LCBImageRecipe()
+    calls = []
+    img2d = fits.HDUList([fits.PrimaryHDU(numpy.ones((10, 10)))])
+    rss = fits.HDUList([fits.PrimaryHDU(numpy.ones((623, NWL)))])
+
+    def correct(img, wlcalib, logger=None):
+        calls.append(("halo", wlcalib))
+        img[0].header["HALOAMP"] = 0.1
+
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: "flow")
+    monkeypatch.setattr(base, "basic_processing_with_combination", lambda *args, **kwds: img2d)
+    monkeypatch.setattr(base, "apply_halo_correction", correct)
+    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset: rss)
+    monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: calls.append(("save", name)))
+
+    rinput = types.SimpleNamespace(
+        obresult=types.SimpleNamespace(configuration=None),
+        method="mean",
+        method_kwargs={},
+        master_apertures="traces",
+        master_wlcalib="wlcalib",
+        master_fiberflat="fiberflat",
+        master_twilight=None,
+        extraction_offset=[0.0],
+        halo_correction=True,
+    )
+    reduced2d, _ = recipe.base_run(rinput)
+    assert calls[:2] == [("halo", "wlcalib"), ("save", "reduced_image.fits")]
+    assert reduced2d[0].header["HALOAMP"] == 0.1
 
 
 @pytest.mark.parametrize("twilight", [False, True])

@@ -18,6 +18,7 @@ def test_fields():
         "continuum_region",
         "master_wlcalib",
         "master_fiberflat",
+        "halo_correction",
     ]
     assert rinput.stored()["master_apertures"].alias == "master_traces"
     assert list(TwilightFiberFlatRecipe.RecipeResult.stored()) == [

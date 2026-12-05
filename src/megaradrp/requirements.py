@@ -155,6 +155,20 @@ class ExtractionOffsetType(dt.ListOfType):
         return super()._datatype_load(objs)
 
 
+class HaloCorrectionParameter(Parameter):
+    """Subtract the halo of the bright lines before the extraction
+
+    The amplitude is the one measured in the arc and stored in the wavelength
+    calibration (see megaradrp.processing.halo).
+    """
+
+    def __init__(self):
+        super().__init__(
+            False,
+            "Subtract the halo of the bright lines before the extraction, with the amplitude measured in the arc",
+        )
+
+
 class ExtractionOffsetParameter(Parameter):
     """Offset of the traces for the extraction
 

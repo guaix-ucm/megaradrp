@@ -25,6 +25,7 @@ from megaradrp.processing.wavecalibration import WavelengthCalibrator
 from megaradrp.processing.fiberflat import FlipLR, FiberFlatCorrector
 from megaradrp.processing.twilight import TwilightCorrector
 from megaradrp.processing.extractobj import compute_centroid, compute_dar
+from megaradrp.processing.halo import apply_halo_correction
 from megaradrp.processing.sky import subtract_sky, subtract_sky_rss
 
 
@@ -49,6 +50,7 @@ class ImageRecipe(MegaraBaseRecipe):
     master_apertures = reqs.MasterAperturesRequirement(alias="master_traces")
     sky_rss = reqs.SkyRSSRequirement(optional=True)
     extraction_offset = reqs.ExtractionOffsetParameter()
+    halo_correction = reqs.HaloCorrectionParameter()
     ignored_sky_bundles = Parameter([], "Ignore these sky bundles")
     master_sensitivity = reqs.SensitivityRequirement()
     reference_extinction = reqs.ReferenceExtinction()
@@ -65,6 +67,8 @@ class ImageRecipe(MegaraBaseRecipe):
         img = basic_processing_with_combination(rinput, flow1, method=fmethod, method_kwargs=rinput.method_kwargs)
         hdr = img[0].header
         self.set_base_headers(hdr)
+        if rinput.halo_correction:
+            apply_halo_correction(img, rinput.master_wlcalib, logger=self.logger)
 
         self.save_intermediate_img(img, "reduced_image.fits")
 

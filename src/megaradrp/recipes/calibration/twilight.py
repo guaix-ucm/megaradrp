@@ -28,6 +28,7 @@ from numina.processing.combine import basic_processing_with_combination
 from numina.array import combine
 
 # Create RSS
+from megaradrp.processing.halo import apply_halo_correction
 from megaradrp.processing.aperture import ApertureExtractor
 from megaradrp.processing.wavecalibration import WavelengthCalibrator
 from megaradrp.processing.fiberflat import (
@@ -214,6 +215,7 @@ class TwilightFiberFlatRecipe(MegaraBaseRecipe):
     )
     master_wlcalib = reqs.WavelengthCalibrationRequirement()
     master_fiberflat = reqs.MasterFiberFlatRequirement()
+    halo_correction = reqs.HaloCorrectionParameter()
 
     reduced_image = Result(ProcessedFrame)
     reduced_rss = Result(ProcessedRSS)
@@ -245,6 +247,8 @@ class TwilightFiberFlatRecipe(MegaraBaseRecipe):
         self.logger.info("twilight fiber flat reduction started")
 
         img = self.process_flat2d(rinput)
+        if rinput.halo_correction:
+            apply_halo_correction(img, rinput.master_wlcalib, logger=self.logger)
         # Copy image
         reduced_image = fits.HDUList([hdu.copy() for hdu in img])
         self.save_intermediate_img(reduced_image, "reduced_image.fits")

@@ -37,6 +37,7 @@ from megaradrp.ntypes import ProcessedFrame, ProcessedRSS
 from megaradrp.processing.aperture import ApertureExtractor
 from megaradrp.processing.arcqc import check_qc_wlcalib, flag_solutions
 from megaradrp.processing.fiberflat import Splitter, FlipLR
+from megaradrp.processing.halo import measure_halo, wavelengths_of_columns
 from megaradrp.core.recipe import MegaraBaseRecipe
 from megaradrp.products import WavelengthCalibration
 from megaradrp.products.wavecalibration import INTERPOLATED_FLAG, FiberSolutionArcCalibration
@@ -272,6 +273,7 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
         naxis1 = reduced_rss[0].shape[1]
         if data_wlcalib is None:
             flag_solutions(initial_data_wlcalib, naxis1, refined=False)
+            self.store_halo(reduced_rss[0].data, initial_data_wlcalib)
             return self.create_result(
                 reduced_image=reduced2d,
                 reduced_rss=reduced_rss,
@@ -283,9 +285,33 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
             data_wlcalib.tags = deepcopy(initial_data_wlcalib.tags)
             data_wlcalib.meta_info = deepcopy(initial_data_wlcalib.meta_info)
             flag_solutions(data_wlcalib, naxis1, refined=True)
+            self.store_halo(reduced_rss[0].data, data_wlcalib)
             return self.create_result(
                 reduced_image=reduced2d, reduced_rss=reduced_rss, master_wlcalib=data_wlcalib, fwhm_image=fwhm_image
             )
+
+    def store_halo(self, rss_data, wlcalib):
+        """Measure the halo of the bright lines and store it in `wlcalib`.
+
+        The spectrum is the trimmed mean of the 40 central fibers of the
+        extracted RSS (a narrow band, because the lines are curved and the RSS
+        is not resampled in wavelength); see
+        :func:`megaradrp.processing.halo.measure_halo`.
+        """
+        from scipy.stats import trim_mean
+
+        centre = rss_data.shape[0] // 2
+        spectrum = trim_mean(rss_data[max(0, centre - 20) : centre + 20], 0.1, axis=0)
+        wavelengths = wavelengths_of_columns(wlcalib, rss_data.shape[1], flipped=False)
+        if wavelengths is None:
+            self.logger.warning("no valid wavelength solution, the halo of the bright lines is not measured")
+            return
+        amplitude, nlines = measure_halo(spectrum, wavelengths)
+        if amplitude is None:
+            self.logger.info("no isolated bright lines, the halo of the bright lines is not measured")
+            return
+        wlcalib.halo = {"amplitude": round(float(amplitude), 5), "nlines": nlines}
+        self.logger.info("halo of the bright lines: amplitude %.4f (%d lines)", amplitude, nlines)
 
     def calc_fwhm_of_line(self, row, peak_int, lwidth=20):
         """
