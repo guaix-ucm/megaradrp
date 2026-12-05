@@ -43,10 +43,16 @@ NCOL = 5
 NSIDE = 4
 # limits of the measures that are used. In a degenerate fit the core moves from the trace (the fit
 # allows 0.5 pixels) and a short, strong tail makes up for it; the good fits stay within 0.1 pixels.
-# A tail shorter than MIN_LEN pixels widens the core rather than adding a tail.
+# A tail shorter than MIN_LEN pixels widens the core rather than adding a tail. A fraction of
+# MAX_FRAC or more is a degenerate fit too: in the archive the fraction is 0.05-0.4 and the
+# degenerate fits reach 0.8-0.9 in a few bands, that would spread to the whole third of the slit.
 MAX_SHIFT = 0.15
-MAX_FRAC = 0.9
+MAX_FRAC = 0.6
 MIN_LEN = 3.0
+# median background of the fits relative to the peak of the fibers next to the gap above which the
+# tail is not measured: the fit takes part of a high background as tail. In 120 archive flats the
+# median background is 0.07 (p99 0.22), and 0.89 in a flat where the tail was wrong.
+MAX_BACKGROUND = 0.3
 # bound of the length of the tail in the fit (pixels)
 MAX_LEN = 10.0
 # approximate noise of the reduced image (ADU): gain and readout variance, for the weights
@@ -140,12 +146,16 @@ def fit_gap(d, v, cen):
             best = r
     p = best.x
     chi2 = float(2 * best.cost / max(d.size - p.size, 1))
+    # the background relative to the peaks of the two fibers next to the gap
+    peaks = [v[np.abs(d - centres[k] - p[nf + k]) < 1].max(initial=0.0) for k in (nf // 2 - 1, nf // 2)]
+    peak = float(np.mean(peaks))
     return {
         "below": tuple(float(x) for x in p[2 * nf : 2 * nf + 3]),
         "above": tuple(float(x) for x in p[2 * nf + 3 : 2 * nf + 6]),
         "shift_below": float(p[nf + nf // 2 - 1]),
         "shift_above": float(p[nf + nf // 2]),
         "chi2": chi2,
+        "background": float(p[-1] / peak) if peak > 0 else float("inf"),
     }
 
 
@@ -183,6 +193,12 @@ def measure_gaps(data, tracemap, band_columns=BAND_COLUMNS, pool=None):
     return pool.map(_fit_task, tasks)
 
 
+def gap_background(measures):
+    """Median background of the gap fits relative to the peak of the fibers next to the gap"""
+    values = [m["background"] for m in measures if "background" in m]
+    return float(np.median(values)) if values else 0.0
+
+
 def tail_table(measures, nfibers, use_shift=False):
     """Table of the tail (fibers x columns) for GaussBoxTailModelDescription from measure_gaps
 
@@ -191,10 +207,13 @@ def tail_table(measures, nfibers, use_shift=False):
     the gap, is not shorter than MIN_LEN, has a fraction below MAX_FRAC and whose centre stays near
     the trace (MAX_SHIFT). A knot without measures in a band takes the value interpolated in that
     band from the other knots of its third of the slit (constant beyond them); if none has it, from
-    the other bands of the knot. Knots without measures are left out.
+    the other bands of the knot. Knots without measures are left out. If the background of the gaps
+    is high (gap_background above MAX_BACKGROUND) no measure is used: the tail is zero.
     """
     split_low, split_high = nfibers / 3.0, 2 * nfibers / 3.0
     bands = sorted({m["band"] for m in measures})
+    if gap_background(measures) > MAX_BACKGROUND:
+        measures = []
     per_knot = {}
     for m in measures:
         side = gap_side(m["fibid"], nfibers)

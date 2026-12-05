@@ -78,7 +78,9 @@ class ModelMapRecipe(MegaraBaseRecipe):
       `model_kwargs` {"tail": "auto"} it is measured first at the edges of
       the gaps between boxes of the reduced image, where one side of the
       profile is dark, in bands of columns (megaradrp.processing.tailgaps;
-      the table is saved as model_prepare.json); or it can be given, as
+      the table is saved as model_prepare.json; if the background between
+      the boxes is high, the tail is not measured and is zero, with a
+      warning); or it can be given, as
       rows [[fibid, tail_frac, tail_len, shift], ...] or as a table of
       fibers and columns (see GaussBoxTailModelDescription). The tail
       changes with the temperature of the instrument: within a night the

@@ -5,7 +5,7 @@ import pytest
 
 from megaradrp.processing.modeldesc.base import ModelDescription
 from megaradrp.processing.modeldesc.gaussboxtail import GaussBoxTail, GaussBoxTailModelDescription
-from megaradrp.processing.tailgaps import gap_fibers, measure_tail_table, tail_table
+from megaradrp.processing.tailgaps import MAX_BACKGROUND, gap_background, gap_fibers, measure_tail_table, tail_table
 from megaradrp.products.tracemap import GeometricTrace, TraceMap
 
 NBOX, PER_BOX = 6, 8
@@ -79,6 +79,9 @@ def test_measure_tail_table(slit):
     assert np.allclose(frac[3:], HIGH_TAIL[0], atol=0.05)
     assert np.allclose(length[3:], HIGH_TAIL[1], atol=1.0)
     assert np.all(np.array(table["shift"]) == 0)
+    # the background of the image (10 ADU) relative to the peaks of the fibers
+    assert all(0 < m["background"] < 0.02 for m in measures)
+    assert gap_background(measures) < MAX_BACKGROUND
 
 
 def _measure(fibid, band, below, above, shift=0.0):
@@ -95,7 +98,7 @@ def test_tail_table_selection():
         # short tail; the knot is left out
         _measure(20, 100, (1.2, 0.3, -4.0), (1.2, 0.0, 0.0)),
         _measure(20, 300, (1.2, 0.3, 4.0), (1.2, 0.0, 0.0), shift=0.2),
-        _measure(20, 300, (1.2, 0.93, 4.0), (1.2, 0.0, 0.0)),
+        _measure(20, 300, (1.2, 0.65, 4.0), (1.2, 0.0, 0.0)),
         _measure(20, 300, (1.2, 0.3, 2.0), (1.2, 0.0, 0.0)),
         # the centre is not measured
         _measure(50, 100, (1.2, 0.3, 4.0), (1.2, 0.3, -4.0)),
@@ -121,6 +124,22 @@ def test_tail_table_selection():
     assert table["tail_len"] == [[4, 3.5, 3.5], [5, 3.5, 3.5], [0, 0, 0], [0, 0, 0], [-3.5, -4, -5], [-3.5, -4, -5]]
     assert table["shift"][4] == [0.1, 0.12, 0.1]
     assert tail_table(measures, 100)["shift"][4] == [0, 0, 0]
+
+
+def test_tail_table_high_background():
+    measures = [
+        _measure(10, 100, (1.2, 0.3, 4.0), (1.2, 0.0, 0.0)),
+        _measure(80, 100, (1.2, 0.0, 0.0), (1.2, 0.2, -4.0)),
+    ]
+    assert gap_background(measures) == 0.0
+    assert tail_table(measures, 100)["fibers"] == [10, 33, 67, 81]
+    # with a high background between the boxes no measure is used: only the knots with no tail
+    for m in measures:
+        m["background"] = 0.5
+    assert gap_background(measures) == 0.5
+    table = tail_table(measures, 100)
+    assert table["fibers"] == [33, 67]
+    assert np.all(np.array(table["tail_frac"]) == 0)
 
 
 def test_tail_grid():
@@ -161,6 +180,17 @@ def test_auto_tail(slit):
     assert frac == pytest.approx(LOW_TAIL[0], abs=0.05)
     assert length == pytest.approx(LOW_TAIL[1], abs=1.0)
     assert desc.tail_of(24, 450) == (0.0, 0.0, 0.0)
+
+
+def test_auto_tail_high_background(slit, caplog):
+    data, tracemap = slit
+    desc = GaussBoxTailModelDescription(tail="auto", tail_bands=BANDS)
+    # a pedestal of about the peak of the fibers
+    with caplog.at_level("WARNING"):
+        table = desc.prepare(data + 3000.0, tracemap)
+    assert "the tail is not measured" in caplog.text
+    assert np.all(np.array(table["tail_frac"]) == 0)
+    assert desc.tail_of(4, 150) == (0.0, 0.0, 0.0)
 
 
 def test_prepare_does_nothing_by_default(slit):

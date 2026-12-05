@@ -300,13 +300,21 @@ class GaussBoxTailModelDescription(ModelDescription):
         """
         if not self.tail_auto:
             return None
-        from megaradrp.processing.tailgaps import BAND_COLUMNS, measure_tail_table
+        from megaradrp.processing.tailgaps import BAND_COLUMNS, MAX_BACKGROUND, gap_background, measure_tail_table
 
         logger = logger or _logger
         bands = self.tail_bands or BAND_COLUMNS
         table, measures = measure_tail_table(data, tracemap, band_columns=bands, use_shift=self.tail_shift, pool=pool)
         measured = [f for f, row in zip(table["fibers"], table["tail_frac"]) if any(v > 0 for v in row)]
-        if not measured:
+        background = gap_background(measures)
+        if background > MAX_BACKGROUND:
+            logger.warning(
+                "the background between boxes is %.2f of the peak of the fibers (more than %.2f): "
+                "the tail is not measured, it is zero",
+                background,
+                MAX_BACKGROUND,
+            )
+        elif not measured:
             logger.warning("no tail measured at the gaps between boxes (%d fits): the tail is zero", len(measures))
         else:
             logger.info(
