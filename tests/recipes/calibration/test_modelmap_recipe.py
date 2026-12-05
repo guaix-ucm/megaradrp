@@ -62,6 +62,7 @@ def run_recipe(monkeypatch, reduced):
         obresult = make_obresult("MegaraModelMap", header=raw_header(vph="LR-R", insmode="LCB"))
         raw = fits.PrimaryHDU(header=raw_header(vph="LR-R", insmode="LCB"))
         raw.header["SENTEMP4"] = 290.15
+        raw.header["FOCUS"] = 2700
         raw.header["UUID"] = "11111111-2222-3333-4444-555555555555"
         obresult.frames = [DataFrame(frame=fits.HDUList([raw]))]
         # the bias is not used, the reduction is replaced
@@ -86,6 +87,7 @@ def test_modelmap(run_recipe, caplog):
     assert model_map.tags["vph"] == "LR-R"
     assert model_map.tags["insmode"] == "LCB"
     assert model_map.tags["temp"] == 17.0
+    assert model_map.meta_info["origin"]["focus"] == 2700
     assert [model.fibid for model in model_map.contents] == list(VALID)
 
     cols = numpy.arange(200, 3900, 100)

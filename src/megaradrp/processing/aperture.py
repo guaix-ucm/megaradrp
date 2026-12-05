@@ -25,6 +25,9 @@ _logger = logging.getLogger(__name__)
 
 # temperature difference (K) between an image and a model map with a tail above which the tail may differ
 TAIL_MAX_DTEMP = 3.0
+# focus difference (FOCUS units, um) above which the tail may differ: at the lower end of the slit
+# the tail grows ~10 % per 100 units
+TAIL_MAX_DFOCUS = 150.0
 
 
 def _night(date_obs):
@@ -36,13 +39,16 @@ def _night(date_obs):
     return (when - datetime.timedelta(hours=12)).date()
 
 
-def check_model_conditions(trace_repr, header, max_dtemp=TAIL_MAX_DTEMP):
+def check_model_conditions(trace_repr, header, max_dtemp=TAIL_MAX_DTEMP, max_dfocus=TAIL_MAX_DFOCUS):
     """Differences between the conditions of the image and those of a model map with a tail
 
     The tail of the profiles (model gaussboxtail) changes with the temperature of the instrument:
     within a night the focus follows the temperature and keeps it, but the model map should be of
-    the same night and of a temperature within `max_dtemp` K of the image (SENTEMP4).
-    Returns the differences found, as messages; none for other models or trace maps.
+    the same night and of a temperature within `max_dtemp` K of the image (SENTEMP4, the sensor of
+    the pseudo-slit, which the focus law uses). The tail at the lower end of the slit also grows with
+    the focus, so the focus of the image should be within `max_dfocus` units of the model map (a
+    focus set by hand, for example). Model maps without the focus in their origin are not checked
+    for it. Returns the differences found, as messages; none for other models or trace maps.
     """
     models = [m for m in getattr(trace_repr, "contents", []) if m.valid and isinstance(getattr(m, "model", None), dict)]
     if not any(m.model.get("model_name") == "gaussboxtail" for m in models):
@@ -58,6 +64,11 @@ def check_model_conditions(trace_repr, header, max_dtemp=TAIL_MAX_DTEMP):
         dtemp = temp_image - 273.15 - temp_model
         if abs(dtemp) > max_dtemp:
             problems.append(f"the temperature of the image differs by {dtemp:+.1f} K from the model map (SENTEMP4)")
+    focus_model, focus_image = origin.get("focus"), header.get("FOCUS")
+    if isinstance(focus_model, (int, float)) and isinstance(focus_image, (int, float)):
+        dfocus = focus_image - focus_model
+        if abs(dfocus) > max_dfocus:
+            problems.append(f"the focus of the image differs by {dfocus:+.0f} from the model map (FOCUS)")
     return problems
 
 

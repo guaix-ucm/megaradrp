@@ -85,7 +85,8 @@ class ModelMapRecipe(MegaraBaseRecipe):
       change of focus with the temperature compensates most of it, but the
       model map should be of the same night as the images it extracts (the
       extraction warns otherwise, or if their temperatures differ by more
-      than 3 K, megaradrp.processing.aperture.check_model_conditions).
+      than 3 K or their focus by more than 150 units,
+      megaradrp.processing.aperture.check_model_conditions).
     - moffat: a Moffat profile.
 
     The arguments in `model_kwargs` are passed to the description of the
@@ -216,6 +217,10 @@ class ModelMapRecipe(MegaraBaseRecipe):
         # model_map.ref_column = cstart
         model_map.update_metadata(self)
         model_map.update_metadata_origin(obresult_meta)
+        # the focus, to compare with the images it extracts (the tail of the profiles depends on it)
+        focus = obresult_meta["info"][0].get("focus")
+        if isinstance(focus, (int, float)):
+            model_map.meta_info["origin"]["focus"] = focus
         # Temperature in Celsius with 2 decimals
         model_map.tags["temp"] = round(obresult_meta["info"][0]["temp"] - 273.15, 2)
 
