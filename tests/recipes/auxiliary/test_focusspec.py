@@ -124,6 +124,13 @@ def no_image(monkeypatch):
     monkeypatch.setattr(FocusSpectrographRecipe, "generate_image", lambda self, final: numpy.zeros((2, 2)))
 
 
+def test_focusspec_vph_with_limit(run_recipe, no_image, caplog):
+    """The flux limit of the VPH is in megaradrp.instrument.vph_thr_arc"""
+    caplog.set_level("INFO")
+    run_recipe(nfibers=300)
+    assert "flux_limit for LR-R is 200000.00" in caplog.text
+
+
 def test_focusspec_vph_without_limit(run_recipe, no_image, caplog):
     caplog.set_level("INFO")
     result = run_recipe(vph="XX-X", nfibers=300)

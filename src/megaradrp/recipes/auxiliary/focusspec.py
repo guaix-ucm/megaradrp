@@ -131,7 +131,7 @@ class FocusSpectrographRecipe(MegaraBaseRecipe):
         current_insmode = obresult.tags["insmode"]
 
         if current_insmode in vph_thr_arc and current_vph in vph_thr_arc[current_insmode]:
-            flux_limit = vph_thr_arc[current_insmode][current_vph].get("flux_limit", 200000)
+            flux_limit = vph_thr_arc[current_insmode][current_vph]["flux_limit"]
             self.logger.info("flux_limit for %s is %4.2f", current_vph, flux_limit)
         else:
             flux_limit = 40000
