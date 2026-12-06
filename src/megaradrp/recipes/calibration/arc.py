@@ -37,7 +37,7 @@ from megaradrp.ntypes import ProcessedFrame, ProcessedRSS
 from megaradrp.processing.aperture import ApertureExtractor
 from megaradrp.processing.arcqc import check_qc_wlcalib, flag_solutions
 from megaradrp.processing.fiberflat import Splitter, FlipLR
-from megaradrp.processing.halo import WINGS, WINGS_VPH, measure_halo, wavelengths_of_columns
+from megaradrp.processing.halo import WINGS_VPH, measure_halo, wavelengths_of_columns
 from megaradrp.core.recipe import MegaraBaseRecipe
 from megaradrp.products import WavelengthCalibration
 from megaradrp.products.wavecalibration import INTERPOLATED_FLAG, FiberSolutionArcCalibration
@@ -300,14 +300,17 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
         """
         from scipy.stats import trim_mean
 
+        vph = wlcalib.tags.get("vph")
+        if vph not in WINGS_VPH:
+            self.logger.info("the halo of the bright lines is not measured for %s", vph)
+            return
         centre = rss_data.shape[0] // 2
         spectrum = trim_mean(rss_data[max(0, centre - 20) : centre + 20], 0.1, axis=0)
         wavelengths = wavelengths_of_columns(wlcalib, rss_data.shape[1], flipped=False)
         if wavelengths is None:
             self.logger.warning("no valid wavelength solution, the halo of the bright lines is not measured")
             return
-        wings = WINGS_VPH.get(wlcalib.tags.get("vph"), WINGS)
-        amplitude, nlines = measure_halo(spectrum, wavelengths, wings=wings)
+        amplitude, nlines = measure_halo(spectrum, wavelengths, wings=WINGS_VPH[vph])
         if amplitude is None:
             self.logger.info("no isolated bright lines, the halo of the bright lines is not measured")
             return

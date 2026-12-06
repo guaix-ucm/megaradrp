@@ -65,7 +65,9 @@ wings of the bright lines. The recipe measures the amplitude of this halo in the
 isolated bright lines of the arc, after subtracting the normal wings of the
 lines (a level per VPH, measured in the arcs of summer nights), and stores it
 in the field ``halo`` of ``master_wlcalib`` (``amplitude``, the fraction of the
-flux in the halo, and ``nlines``). The recipes that extract fibers (fiber
+flux in the halo, and ``nlines``). It is measured only in the red VPHs
+(HR-I, HR-R, LR-I, LR-R, LR-Z, MR-R, MR-RI): in the blue ones the lines are too
+crowded. The recipes that extract fibers (fiber
 flat, twilight flat, standard stars and science images) remove the halo from
 the 2D image before the extraction with ``halo_correction: true``, using that
 amplitude; the corrected image gets the keyword ``HALOAMP``. See :mod:`megaradrp.processing.halo`.

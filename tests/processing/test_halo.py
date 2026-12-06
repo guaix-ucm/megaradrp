@@ -100,6 +100,20 @@ def test_measure_halo_without_halo():
     assert measured == 0.0
 
 
+def test_measure_halo_weak_neighbours():
+    # neighbours below ISOLATION of the peak do not exclude a line, and their
+    # halo is in the model
+    spec = _lines_1d()
+    x = numpy.arange(spec.size)
+    for p in (600, 1300, 2000, 2700, 3400):
+        spec += 500.0 * numpy.exp(-0.5 * ((x - p - 90) / 1.5) ** 2)
+    wl = numpy.linspace(8650.0, 7170.0, spec.size)
+    obs = _add_halo(spec, 0.12, wl)
+    measured, nlines = measure_halo(obs, wl, wings=0.0)
+    assert nlines == 5
+    assert measured == pytest.approx(0.12, abs=0.005)
+
+
 def test_measure_halo_without_lines():
     spec = numpy.full(4096, 100.0)
     measured, nlines = measure_halo(spec, numpy.linspace(6100.0, 7300.0, 4096))
@@ -125,11 +139,11 @@ def test_correct_halo_2d():
     assert corr.sum() == pytest.approx(img.sum(), rel=0.01)
 
 
-def _fake_wlcalib(halo, ncols=4096):
+def _fake_wlcalib(halo, ncols=4096, vph="LR-R"):
     # lambda = 6100 + 0.3 * x, x the 1-based column of the (flipped) RSS
     sol = SimpleNamespace(coeff=[6100.0, 0.3])
     contents = [SimpleNamespace(fibid=i, valid=True, solution=sol) for i in range(1, 11)]
-    return SimpleNamespace(halo=halo, contents=contents, tags={"vph": "LR-R"})
+    return SimpleNamespace(halo=halo, contents=contents, tags={"vph": vph})
 
 
 def test_wavelengths_of_columns_flipped():
@@ -151,6 +165,14 @@ def test_apply_halo_correction(caplog):
     assert apply_halo_correction(img, _fake_wlcalib({"amplitude": 0.1, "nlines": 4})) == 0.1
     assert img[0].header["HALOAMP"] == 0.1
     assert img[0].data.dtype == numpy.float32
+
+
+def test_apply_halo_correction_vph_not_measured(caplog):
+    img = fits.HDUList([fits.PrimaryHDU(numpy.ones((300, 600), dtype="float32"))])
+    with caplog.at_level(logging.INFO):
+        assert apply_halo_correction(img, _fake_wlcalib({}, vph="LR-V")) is None
+    assert "not measured for LR-V" in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
 def test_wavelength_calibration_halo_state():
@@ -180,3 +202,7 @@ def test_arc_recipe_stores_halo():
     ArcCalibrationRecipe().store_halo(rss, wlcalib)
     assert wlcalib.halo["nlines"] == 5
     assert wlcalib.halo["amplitude"] == pytest.approx(0.1, abs=0.01)
+    # not measured in the blue VPHs
+    wlcalib = _fake_wlcalib({}, vph="LR-B")
+    ArcCalibrationRecipe().store_halo(rss, wlcalib)
+    assert wlcalib.halo == {}

@@ -15,7 +15,9 @@ it: the low-surface-brightness wings of the bright lines described in the
 MEGARA cookbook. The ring is the diffraction corona of a layer of droplets in
 the collimated beam (condensation in the VPH assembly): its radius is
 proportional to the wavelength, about 7.3 px per 1000 A for every VPH, and it
-takes 8-14 % of the flux. It is present or absent for each VPH independently.
+takes 8-14 % of the flux. In the archive arcs (2018-2024) it is present in
+about 80 % of them, never above SENTEMP4 ~ 290 K, and all the VPHs of a night
+nearly always share the state.
 
 The halo is modelled as::
 
@@ -43,7 +45,9 @@ _logger = logging.getLogger(__name__)
 RING = ((0.65, 7.34, 1.27), (0.35, 4.51, 5.80))
 # Level of the normal wings of the lines at INNER (minus OUTER), fraction of
 # the peak: median of the archive arcs without halo (June to September) of each
-# VPH, and WINGS for the others. It is not part of the halo
+# VPH. It is not part of the halo. The halo is measured only for these VPHs: in
+# the blue ones (LR-U, LR-B, LR-V, MR-B, MR-G...) the lines are too crowded and
+# the measurement gives amplitudes also in summer, when there is no halo
 WINGS = 1.5e-4
 WINGS_VPH = {
     "HR-I": 1.7e-4,
@@ -60,9 +64,11 @@ BLOCK = 512
 INNER = (15, 60)
 OUTER = (120, 200)
 # Lines used to measure the halo: isolated (no other line above ISOLATION of
-# the peak within ISO_DIST px) and bright
+# the peak within ISO_DIST px) and bright. The neighbours below ISOLATION are
+# in the model as well; with 0.02 half of the arcs (HR-R ThAr, LR-I ThNe) had
+# no line, and 0.2 gives the same amplitude where both work
 ISO_DIST = 220
-ISOLATION = 0.02
+ISOLATION = 0.2
 MIN_PEAK = 500.0
 NLINES = 12
 # Amplitudes below this are not corrected
@@ -261,10 +267,14 @@ def apply_halo_correction(img, wlcalib, logger=None):
     """
     logger = logger or _logger
     amplitude = getattr(wlcalib, "halo", {}).get("amplitude")
+    vph = getattr(wlcalib, "tags", {}).get("vph")
+    if amplitude is None and vph not in WINGS_VPH:
+        logger.info("the halo of the bright lines is not measured for %s: the halo is not corrected", vph)
+        return None
     if amplitude is None:
         logger.warning(
-            "the wavelength calibration has no halo amplitude (made before it was measured): "
-            "the halo is not corrected"
+            "the wavelength calibration has no halo amplitude (made with an older megaradrp, "
+            "or no isolated bright lines in the arc): the halo is not corrected"
         )
         return None
     if amplitude < MIN_AMPLITUDE:
