@@ -14,7 +14,9 @@ from megaradrp.processing.wavecalibration import (
     calibrate_wl_rss,
     calibrate_wl_rss_megara,
     header_add_barycentric_correction,
+    interpolate_bad_pixels,
     resample_rss_flux,
+    updated_header,
 )
 
 
@@ -128,6 +130,66 @@ def test_resample_rss_flux_invalid(raw_rss):
     assert [fibid for fibid, _ in limits] == [1, 3]
     assert numpy.all(result[1] == 0)
     assert numpy.allclose(result[[0, 2]].sum(axis=1), raw_rss[[0, 2]].sum(axis=1))
+
+
+def test_resample_rss_flux_nan(raw_rss, caplog):
+    """A pixel not finite is interpolated, it does not spread to the rest of the fiber"""
+    arr = raw_rss.copy()
+    arr[1, 50] = numpy.nan
+    arr[2, 10:12] = numpy.inf
+    solution = make_solution([1, 2, 3], COEFF)
+    target = SimpleWcs1D(crval=3990.0, crpix=1.0, cdelt=0.5).create_internal_wcs_()
+    result, _ = resample_rss_flux(arr, solution, 500, target)
+    assert numpy.all(numpy.isfinite(result))
+    expected = 0.5 * (raw_rss[1, 49] + raw_rss[1, 51])
+    assert result[1].sum() == pytest.approx(raw_rss[1].sum() - raw_rss[1, 50] + expected)
+    assert numpy.isnan(arr[1, 50]), "the input is not modified"
+    assert "3 pixels not finite in 2 fibers" in caplog.text
+
+
+def test_interpolate_bad_pixels():
+    arr = numpy.array([[1.0, numpy.nan, 3.0, numpy.nan], [numpy.nan, numpy.nan, numpy.nan, numpy.nan], [1, 2, 3, 4]])
+    result, npix, nrows = interpolate_bad_pixels(arr)
+    assert (npix, nrows) == (6, 2)
+    assert numpy.array_equal(result, [[1.0, 2.0, 3.0, 3.0], [0.0, 0.0, 0.0, 0.0], [1, 2, 3, 4]])
+    good = numpy.ones((2, 3))
+    assert interpolate_bad_pixels(good) == (good, 0, 0)
+
+
+def test_resample_rss_flux_not_monotonic(raw_rss, caplog):
+    """A fiber whose wavelength does not increase along the detector is not resampled"""
+    solution = make_solution([1, 2, 3], COEFF)
+    # maximum of the wavelength at x = 100
+    solution.contents[1].solution.coeff = [4000.0, 2.0, -0.01]
+    target = SimpleWcs1D(crval=3990.0, crpix=1.0, cdelt=0.5).create_internal_wcs_()
+    result, limits = resample_rss_flux(raw_rss, solution, 500, target)
+    assert [fibid for fibid, _ in limits] == [1, 3]
+    assert numpy.all(result[1] == 0)
+    assert "solution of fiber 2 does not increase" in caplog.text
+
+
+def test_calibrate_wl_rss_not_monotonic(raw_rss):
+    """A fiber not resampled is marked invalid"""
+    rss = make_raw_rss(raw_rss)
+    solution = make_solution([1, 2, 3], COEFF)
+    solution.contents[1].solution.coeff = [4000.0, 2.0, -0.01]
+    result = calibrate_wl_rss(rss, solution, 500, SimpleWcs1D(crval=3990.0, crpix=1.0, cdelt=0.5))
+    fibers = result["FIBERS"].header
+    assert fibers["FIB002_V"] is False
+    assert "FIB002W1" not in fibers
+    assert result["WLMAP"].data[1].sum() == 0
+
+
+def test_updated_header():
+    """The keywords are updated in place or added at the end, the comment is kept with None"""
+    header = fits.Header([("A", 1, "first"), ("B", 2, "second"), ("HISTORY", "h1")])
+    new = updated_header(header, {"B": (3, None), "A": (0, "new comment"), "C": (4, "third"), "D": (5, None)})
+    assert list(new.keys()) == ["A", "B", "HISTORY", "C", "D"]
+    assert [new[k] for k in "ABCD"] == [0, 3, 4, 5]
+    assert new.comments["A"] == "new comment"
+    assert new.comments["B"] == "second"
+    assert new.comments["D"] == ""
+    assert header["B"] == 2, "the input is not modified"
 
 
 def test_calibrate_wl_rss_invalid(raw_rss):

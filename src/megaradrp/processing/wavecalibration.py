@@ -181,40 +181,77 @@ def calibrate_wl_rss(rss, solutionwl, npix, targetwcs, dtype="float32", span=0, 
     # dtype here can be int16 or uint8
     map_data = numpy.zeros_like(final, dtype="int16")
 
-    fibers_ext = rss["FIBERS"]
-    fibers_ext_headers = fibers_ext.header
-    # Add KEYWORDS
-    # FIB%03dW1, FIB%03dW2
+    # keywords of the FIBERS extension: FIB%03dW1 and FIB%03dW2, the
+    # spectral coverage of the fibers, and FIB%03d_V, False for the fibers
+    # without a valid solution
+    fiber_keys = {}
     for fibid, (lower, upper) in limits:
         idx = fibid - 1
         map_data[idx, lower : upper + 1] = 1
-        # Update Fibers
-        key = f"FIB{fibid:03d}W1"
-        fibers_ext_headers[key] = (lower + 1, "Start of spectral coverage")
-        key = f"FIB{fibid:03d}W2"
-        fibers_ext_headers[key] = (upper + 1, "End of spectral coverage")
+        fiber_keys[f"FIB{fibid:03d}W1"] = (lower + 1, "Start of spectral coverage")
+        fiber_keys[f"FIB{fibid:03d}W2"] = (upper + 1, "End of spectral coverage")
 
-    # Update KEYWORDS
-    # "FIB%03d_V"
-    for fibid in solutionwl.error_fitting:
-        # Update Fibers
-        key = "FIB%03d_V" % fibid
-        fibers_ext_headers[key] = False
+    calibrated = {fibid for fibid, _ in limits}
+    # fibers without solution, missing, whose solution did not pass the
+    # quality checks, or that could not be resampled
+    not_calibrated = (
+        solutionwl.error_fitting
+        + solutionwl.missing_fibers
+        + solutionwl.invalid_fibers()
+        + [fibsol.fibid for fibsol in solutionwl.contents if fibsol.fibid not in calibrated]
+    )
+    for fibid in not_calibrated:
+        fiber_keys[f"FIB{fibid:03d}_V"] = (False, None)
 
-    for fibid in solutionwl.missing_fibers:
-        # Update Fibers
-        key = "FIB%03d_V" % fibid
-        fibers_ext_headers[key] = False
-
-    # fibers whose solution did not pass the quality checks
-    for fibid in solutionwl.invalid_fibers():
-        key = "FIB%03d_V" % fibid
-        fibers_ext_headers[key] = False
+    fibers_ext = rss["FIBERS"]
+    fibers_ext.header = updated_header(fibers_ext.header, fiber_keys)
 
     rss_map = fits.ImageHDU(data=map_data, name="WLMAP")
 
     rss.append(rss_map)
     return rss
+
+
+def updated_header(header, values):
+    """A copy of `header` with the keywords in `values` updated or added at the end
+
+    `values` maps each keyword to its value and comment; with comment
+    None, an existing keyword keeps its comment. The header is built at
+    once: adding each new keyword to a large header (as the FIBERS extension
+    of a RSS, with several keywords per fiber) is slow, astropy reindexes
+    the header after each insertion.
+    """
+    values = dict(values)
+    cards = []
+    for card in header.cards:
+        if card.keyword in values:
+            value, comment = values.pop(card.keyword)
+            cards.append(fits.Card(card.keyword, value, card.comment if comment is None else comment))
+        else:
+            cards.append(card)
+    cards.extend(fits.Card(key, value, comment or "") for key, (value, comment) in values.items())
+    return fits.Header(cards)
+
+
+def interpolate_bad_pixels(arr):
+    """Replace the pixels not finite of each row by linear interpolation along the row
+
+    Returns the array (a copy if any pixel is replaced) and the number of
+    pixels and rows replaced. A row without finite pixels is set to 0.
+    """
+    bad = ~numpy.isfinite(arr)
+    if not bad.any():
+        return arr, 0, 0
+    arr = numpy.array(arr, dtype=float)
+    x = numpy.arange(arr.shape[1])
+    rows = numpy.flatnonzero(bad.any(axis=1))
+    for idx in rows:
+        good = ~bad[idx]
+        if good.any():
+            arr[idx, ~good] = numpy.interp(x[~good], x[good], arr[idx, good])
+        else:
+            arr[idx] = 0.0
+    return arr, int(bad.sum()), len(rows)
 
 
 def rss_add_wcs(hdr, crval, cdelt, crpix):
@@ -347,8 +384,12 @@ def resample_rss_flux(arr, solutionwl, npix, finalwcs, span=0, fill=0):
     limits: a list of tuples
         Contains the fiberid and a pair with the first and last valid pixel (0-based)
 
-    The fibers with an invalid solution are not resampled: their rows are 0
-    and they are not in `limits`.
+    The fibers with an invalid solution, or with a solution whose
+    wavelength does not increase along the detector, are not resampled:
+    their rows are 0 and they are not in `limits`. The pixels not finite
+    are interpolated from their neighbours in the fiber before resampling;
+    the flux is accumulated along the fiber, a NaN would spread to the
+    rest of the spectrum.
     """
 
     nfibers = arr.shape[0]
@@ -370,6 +411,12 @@ def resample_rss_flux(arr, solutionwl, npix, finalwcs, span=0, fill=0):
 
     # In AA
     new_wl_borders = pixel_borders(new_wl)
+
+    arr, nbad, nrows = interpolate_bad_pixels(arr)
+    if nbad:
+        _logger.warning(
+            "%d pixels not finite in %d fibers, interpolated from their neighbours before resampling", nbad, nrows
+        )
 
     accum_flux = numpy.empty((nfibers, nsamples + 1))
     accum_flux[:, 1:] = numpy.cumsum(arr, axis=1)
@@ -395,6 +442,13 @@ def resample_rss_flux(arr, solutionwl, npix, finalwcs, span=0, fill=0):
 
         # Polynomial returns AA
         old_wl_borders = polyval(old_x_borders_1, coeff)
+        if numpy.any(numpy.diff(old_wl_borders) <= 0):
+            _logger.warning(
+                "the wavelength of the solution of fiber %d does not increase along the detector, "
+                "the fiber is not resampled",
+                fibid,
+            )
+            continue
         # 0-based, AA
         (ss_vals,) = subwcs.all_world2pix(old_wl_borders[[0, -1]], 0)
         # s1 is the 0-based pixel that contains the lower limit
