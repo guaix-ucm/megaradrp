@@ -28,6 +28,7 @@ fraction of the flux in the halo. The amplitude is measured in the arc
 calibration; :func:`correct_halo` removes the halo from a 2D image.
 """
 
+import functools
 import logging
 
 import numpy
@@ -40,9 +41,19 @@ _logger = logging.getLogger(__name__)
 # 1000 A of wavelength. Fitted to the halo of the bright lines of the archive
 # arcs (7 VPHs, 2018-2024): a ring and a broad component
 RING = ((0.65, 7.34, 1.27), (0.35, 4.51, 5.80))
-# Level of the normal wings of the lines at 15-60 px, fraction of the peak
-# (arcs without halo); it is not part of the halo
+# Level of the normal wings of the lines at INNER (minus OUTER), fraction of
+# the peak: median of the archive arcs without halo (June to September) of each
+# VPH, and WINGS for the others. It is not part of the halo
 WINGS = 1.5e-4
+WINGS_VPH = {
+    "HR-I": 1.7e-4,
+    "HR-R": 2.1e-4,
+    "LR-I": 1.3e-4,
+    "LR-R": 1.6e-4,
+    "LR-Z": 0.8e-4,
+    "MR-R": 1.4e-4,
+    "MR-RI": 1.9e-4,
+}
 # Columns convolved with the same kernel
 BLOCK = 512
 # Regions to measure the halo around the lines (px), as in the archive study
@@ -71,9 +82,16 @@ def halo_kernel(wavelength):
     return kernel / kernel.sum()
 
 
+@functools.lru_cache(maxsize=64)
+def _profile_1d(wavelength):
+    profile = halo_kernel(wavelength).sum(axis=0)
+    profile.flags.writeable = False
+    return profile
+
+
 def halo_profile_1d(wavelength):
     """Projection of the kernel along the slit (illumination uniform along y)."""
-    return halo_kernel(wavelength).sum(axis=0)
+    return _profile_1d(round(float(wavelength), 1))
 
 
 def _blocks(ncols):
@@ -154,8 +172,16 @@ def _excess(spec, x):
     return inner - outer, outer
 
 
-def measure_halo(spectrum, wavelengths):
+def measure_halo(spectrum, wavelengths, wings=WINGS, niter=3):
     """Amplitude of the halo in an arc spectrum.
+
+    The excess of light at INNER around the isolated bright lines, minus the
+    normal wings of the lines, is compared with that of the halo model. The
+    model is the halo of the spectrum without halo, which is not known: it is
+    computed from the spectrum corrected with the current amplitude, starting
+    with the observed spectrum. The observed spectrum alone, with the peaks
+    lowered by the halo, overestimates the amplitude (5-10 % in the archive
+    arcs, up to a factor 1 / (1 - A)).
 
     Parameters
     ----------
@@ -166,6 +192,11 @@ def measure_halo(spectrum, wavelengths):
         lines are curved, overestimates the amplitude
     wavelengths : numpy.ndarray
         Wavelength (A) of each column of `spectrum`
+    wings : float
+        Level of the normal wings of the lines, fraction of the peak
+        (:data:`WINGS_VPH`)
+    niter : int
+        Number of iterations
 
     Returns
     -------
@@ -178,15 +209,32 @@ def measure_halo(spectrum, wavelengths):
     lines = _isolated_lines(spec)
     if not lines:
         return None, 0
-    model = convolve_halo(spec, wavelengths)
+    amplitude = _amplitude(spec, spec, lines, wavelengths, wings)
+    if amplitude is None:
+        return None, 0
+    for _ in range(niter):
+        if amplitude <= 0:
+            break
+        clean = correct_halo(spec, amplitude, wavelengths)
+        amplitude = _amplitude(spec, clean, lines, wavelengths, wings)
+        if amplitude is None:
+            return None, 0
+    return max(0.0, amplitude), len(lines)
+
+
+def _amplitude(spec, clean, lines, wavelengths, wings):
+    """A from spec - clean = A (K * clean - clean), with the wings of clean known."""
+    model = convolve_halo(clean, wavelengths)
     num = den = 0.0
     for x in lines:
-        excess, outer = _excess(spec, x)
-        num += excess - WINGS * (spec[x] - outer)
-        den += _excess(model, x)[0]
+        excess = _excess(spec, x)[0]
+        _, outer = _excess(clean, x)
+        normal = wings * (clean[x] - outer)
+        num += excess - normal
+        den += _excess(model, x)[0] - normal
     if den <= 0:
-        return None, 0
-    return max(0.0, num / den), len(lines)
+        return None
+    return num / den
 
 
 def wavelengths_of_columns(wlcalib, ncols, flipped=True):

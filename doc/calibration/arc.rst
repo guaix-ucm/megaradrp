@@ -62,12 +62,13 @@ In cold nights some VPHs spread 8-14 % of the light of every point of the
 detector into a faint ring around it, with a radius proportional to the
 wavelength (about 7.3 pixels per 1000 Angstrom): the low-surface-brightness
 wings of the bright lines. The recipe measures the amplitude of this halo in the
-isolated bright lines of the arc and stores it in the field ``halo`` of
-``master_wlcalib`` (``amplitude``, the fraction of the flux in the halo, and
-``nlines``). The recipes that extract fibers (fiber flat, twilight flat,
-standard stars and science images) remove the halo from the 2D image before the
-extraction with ``halo_correction: true``, using that amplitude; the corrected
-image gets the keyword ``HALOAMP``. See :mod:`megaradrp.processing.halo`.
+isolated bright lines of the arc, after subtracting the normal wings of the
+lines (a level per VPH, measured in the arcs of summer nights), and stores it
+in the field ``halo`` of ``master_wlcalib`` (``amplitude``, the fraction of the
+flux in the halo, and ``nlines``). The recipes that extract fibers (fiber
+flat, twilight flat, standard stars and science images) remove the halo from
+the 2D image before the extraction with ``halo_correction: true``, using that
+amplitude; the corrected image gets the keyword ``HALOAMP``. See :mod:`megaradrp.processing.halo`.
 
 Recipe, inputs and results
 ++++++++++++++++++++++++++

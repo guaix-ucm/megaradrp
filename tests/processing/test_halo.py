@@ -39,14 +39,57 @@ def _add_halo(data, amplitude, wl):
     return (1 - amplitude) * data + amplitude * convolve_halo(data, wl)
 
 
-@pytest.mark.parametrize("amplitude", [0.05, 0.1, 0.18])
+def _lines_wings(n=4096, positions=(600, 1300, 2000, 2700, 3400), peak=5000.0, wings=2e-4):
+    # lines with normal wings: a Lorentzian component that gives `wings` of
+    # the peak at 15-60 px
+    x = numpy.arange(n)
+    s = _lines_1d(n, positions, peak)
+    for p in positions:
+        lor = 1.0 / (1.0 + ((x - p) / 20.0) ** 2)
+        s += peak * wings * lor / 0.28
+    return s
+
+
+@pytest.mark.parametrize("amplitude", [0.05, 0.1, 0.18, 0.3])
 def test_measure_halo_recovers_amplitude(amplitude):
     spec = _lines_1d()
     wl = numpy.linspace(8650.0, 7170.0, spec.size)  # decreasing, as in the raw images
     obs = _add_halo(spec, amplitude, wl)
-    measured, nlines = measure_halo(obs, wl)
+    measured, nlines = measure_halo(obs, wl, wings=0.0)
     assert nlines == 5
-    assert measured == pytest.approx(amplitude, abs=0.01)
+    assert measured == pytest.approx(amplitude, abs=0.003)
+
+
+def test_measure_halo_one_iteration_overestimates():
+    # the halo of the observed spectrum is that of a spectrum with the peaks
+    # lowered by 1 - A: without iterations the amplitude is too high
+    spec = _lines_1d()
+    wl = numpy.linspace(8650.0, 7170.0, spec.size)
+    obs = _add_halo(spec, 0.2, wl)
+    first, _ = measure_halo(obs, wl, wings=0.0, niter=0)
+    measured, _ = measure_halo(obs, wl, wings=0.0)
+    assert first > 0.21
+    assert measured == pytest.approx(0.2, abs=0.003)
+
+
+@pytest.mark.parametrize("amplitude", [0.0, 0.15])
+def test_measure_halo_normal_wings(amplitude):
+    spec = _lines_wings(wings=2e-4)
+    wl = numpy.linspace(6100.0, 7300.0, spec.size)
+    obs = _add_halo(spec, amplitude, wl)
+    # the wings of the lines are not halo when their level is given
+    wings = numpy.median([_wings_level(spec, x) for x in (600, 1300, 2000, 2700, 3400)])
+    measured, _ = measure_halo(obs, wl, wings=wings)
+    assert measured == pytest.approx(amplitude, abs=0.005)
+    # and are taken as halo when not
+    assert measure_halo(obs, wl, wings=0.0)[0] > amplitude + 0.003
+
+
+def _wings_level(spec, x):
+    from megaradrp.processing.halo import _excess
+
+    excess, outer = _excess(spec, x)
+    return excess / (spec[x] - outer)
 
 
 def test_measure_halo_without_halo():
@@ -54,7 +97,7 @@ def test_measure_halo_without_halo():
     wl = numpy.linspace(6100.0, 7300.0, spec.size)
     measured, nlines = measure_halo(spec, wl)
     assert nlines == 5
-    assert measured < 0.01
+    assert measured == 0.0
 
 
 def test_measure_halo_without_lines():
@@ -86,7 +129,7 @@ def _fake_wlcalib(halo, ncols=4096):
     # lambda = 6100 + 0.3 * x, x the 1-based column of the (flipped) RSS
     sol = SimpleNamespace(coeff=[6100.0, 0.3])
     contents = [SimpleNamespace(fibid=i, valid=True, solution=sol) for i in range(1, 11)]
-    return SimpleNamespace(halo=halo, contents=contents)
+    return SimpleNamespace(halo=halo, contents=contents, tags={"vph": "LR-R"})
 
 
 def test_wavelengths_of_columns_flipped():
