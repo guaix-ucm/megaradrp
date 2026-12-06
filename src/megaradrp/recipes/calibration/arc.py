@@ -37,7 +37,18 @@ from megaradrp.processing.aperture import ApertureExtractor
 from megaradrp.processing.arcqc import check_qc_wlcalib, flag_solutions
 from megaradrp.processing.fiberflat import Splitter, FlipLR
 from megaradrp.processing.halo import WINGS_VPH, measure_halo, measure_halo_profile, wavelengths_of_columns
-from megaradrp.processing.linewidth import fit_width_model, measure_line_widths, width_hdulist, width_image
+from megaradrp.processing.linewidth import (
+    WIDTH_HIGH,
+    WIDTH_LOW,
+    WIDTH_ZONES,
+    fit_width_model,
+    measure_line_widths,
+    width_hdulist,
+    width_image,
+    width_index,
+    width_index_header,
+    width_reference,
+)
 from megaradrp.core.recipe import MegaraBaseRecipe
 from megaradrp.products import WavelengthCalibration
 from megaradrp.products.wavecalibration import INTERPOLATED_FLAG, FiberSolutionArcCalibration
@@ -151,7 +162,10 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
     of the FWHM over the detector is fitted to them. `fwhm_image` has the
     model evaluated in each pixel of the detector, with the model in its
     header and the lines measured in its extension LINES; see
-    :mod:`megaradrp.processing.linewidth`.
+    :mod:`megaradrp.processing.linewidth`. The width of the lines relative
+    to a reference for the VPH and lamp is stored in the field `line_width`
+    of `master_wlcalib`, with a warning if the lines are wider (check the
+    focus of the spectrograph); the QC does not depend on it.
 
     """
 
@@ -350,7 +364,53 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                 model["degree"],
                 model["rms"],
             )
-        return width_hdulist(width_image(model, apertures, image.shape), lines, model)
+        hdulist = width_hdulist(width_image(model, apertures, image.shape), lines, model)
+        self.store_line_width(lines, wlcalib, hdulist[0].header)
+        return hdulist
+
+    def store_line_width(self, lines, wlcalib, header):
+        """Compare the width of the lines with the reference, store the index in `wlcalib` and `header`
+
+        The reference is that of the instrument mode, VPH and lamp of the
+        tags of `wlcalib`, see
+        :func:`megaradrp.processing.linewidth.width_index`. Lines wider than
+        the reference suggest a defocused spectrograph. Only warnings are
+        given, the QC of the calibration does not change.
+        """
+        tags = wlcalib.tags
+        name = f"{tags.get('insmode')} {tags.get('vph')} {tags.get('speclamp')}"
+        reference = width_reference(tags.get("insmode"), tags.get("vph"), tags.get("speclamp"))
+        if reference is None:
+            self.logger.info("no reference of the width of the lines for %s", name)
+            return
+        index = width_index(lines, reference)
+        if index["total"] is None:
+            self.logger.info("too few lines (%d) to compare their width with the reference", index["nlines"])
+            return
+        wlcalib.line_width = {"reference": name, **index}
+        width_index_header(header, index, name)
+        self.logger.info(
+            "width of the lines relative to the reference %s: %.3f, centre %s, corners %s",
+            name,
+            index["total"],
+            index["centre"],
+            index["corners"],
+        )
+        wide = [f"{zone} {index[zone]:.3f}" for zone in WIDTH_ZONES if (index[zone] or 0.0) > WIDTH_HIGH]
+        if wide:
+            self.logger.warning(
+                "the lines are wider than the reference %s (%s, limit %.2f), check the focus of the spectrograph",
+                name,
+                ", ".join(wide),
+                WIDTH_HIGH,
+            )
+        if index["total"] < WIDTH_LOW:
+            self.logger.warning(
+                "the lines are narrower than the reference %s (%.3f, limit %.2f), the reference may not apply",
+                name,
+                index["total"],
+                WIDTH_LOW,
+            )
 
     def calc_fwhm_of_line(self, row, peak_int, lwidth=20):
         """Peak and FWHM of the line in the pixel `peak_int` of the spectrum `row`

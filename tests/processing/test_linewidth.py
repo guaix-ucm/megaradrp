@@ -7,10 +7,13 @@
 # License-Filename: LICENSE.txt
 #
 
-"""Tests for the width of the arc lines (megaradrp#422)"""
+"""Tests for the width of the arc lines (megaradrp#422, megaradrp#421)"""
+
+import json
 
 import numpy
 import pytest
+from astropy.io import fits
 from astropy.table import Table
 from numina.array.wavecalib.solutionarc import CrLinear, SolutionArcCalibration
 
@@ -207,3 +210,89 @@ def test_width_hdulist_without_lines():
     assert hdul[0].header["FWNLINES"] == 0
     assert "FWDEG1" not in hdul[0].header
     assert len(hdul["LINES"].data) == 0
+
+
+def reference_lines(reference, factor=1.0, centre=1.0, step=(200, 30)):
+    """Lines over the detector with the FWHM of the reference times `factor`, and times `centre` in the centre"""
+    columns, fibers = numpy.meshgrid(numpy.arange(50, 4096, step[0]), numpy.arange(1, 624, step[1]))
+    columns, fibers = columns.ravel().astype(float), fibers.ravel()
+    fwhm = factor * linewidth.evaluate_width_model(reference, columns, fibers)
+    mid = (columns > 4096 / 3) & (columns < 2 * 4096 / 3) & (fibers > 623 / 3) & (fibers < 2 * 623 / 3)
+    fwhm[mid] *= centre
+    return Table({"column": columns, "fiber": fibers, "fwhm": fwhm})
+
+
+def test_width_reference():
+    """The references of the LCB, with the FWHM of the lines of the archive arcs"""
+    reference = linewidth.width_reference("LCB", "LR-R", "ThAr")
+    assert reference["degree"] == linewidth.MODEL_DEGREE
+    assert reference["coeff"].shape == (7, 5)
+    assert (reference["ncols"], reference["nfibers"]) == (4096, 623)
+    assert 2.5 < linewidth.evaluate_width_model(reference, 2048.0, 312) < 5.0
+    assert linewidth.width_reference("LCB", "LR-R", "XX") is None
+    assert linewidth.width_reference("MOS", "LR-R", "ThAr") is None
+    assert linewidth.width_reference("LCB", None, None) is None
+
+
+def test_width_references_all():
+    """All the references can be evaluated, with a FWHM between 2 and 6 pixels"""
+    for vphs in linewidth._width_references()["references"].values():
+        for vph, lamps in vphs.items():
+            for lamp in lamps:
+                reference = linewidth.width_reference("LCB", vph, lamp)
+                columns, fibers = numpy.meshgrid(numpy.linspace(0, 4095, 9), numpy.linspace(1, 623, 9))
+                fwhm = linewidth.evaluate_width_model(reference, columns, fibers)
+                assert numpy.all((fwhm > 2.0) & (fwhm < 6.0)), (vph, lamp)
+
+
+def test_width_model_dict():
+    """The model stored as JSON gives the same FWHM"""
+    lines = linewidth.measure_line_widths(make_rss(), make_tracemap(), make_wlcalib())
+    model = linewidth.fit_width_model(lines, NCOLS, NFIBERS)
+    data = json.loads(json.dumps(linewidth.width_model_to_dict(model)))
+    restored = linewidth.width_model_from_dict(data)
+    assert restored["degree"] == model["degree"]
+    assert linewidth.evaluate_width_model(restored, 300.0, 30) == linewidth.evaluate_width_model(model, 300.0, 30)
+
+
+def test_width_index():
+    """The median ratio to the reference, in all the detector, the centre and the corners"""
+    reference = linewidth.width_reference("LCB", "LR-R", "ThAr")
+    index = linewidth.width_index(reference_lines(reference, factor=1.05), reference)
+    assert index["total"] == pytest.approx(1.05)
+    assert index["centre"] == pytest.approx(1.05)
+    assert index["corners"] == pytest.approx(1.05)
+    assert index["nlines"] == 21 * 21
+    assert 0 < index["ncentre"] < index["ncorners"] < index["nlines"]
+
+
+def test_width_index_centre():
+    """Wider lines only in the centre of the detector"""
+    reference = linewidth.width_reference("LCB", "LR-R", "ThAr")
+    index = linewidth.width_index(reference_lines(reference, centre=1.2), reference)
+    assert index["total"] == pytest.approx(1.0)
+    assert index["centre"] == pytest.approx(1.2)
+    assert index["corners"] == pytest.approx(1.0)
+
+
+def test_width_index_few_lines():
+    """A zone with fewer than MIN_INDEX_LINES lines has no index"""
+    reference = linewidth.width_reference("LCB", "LR-R", "ThAr")
+    lines = Table({"column": numpy.full(12, 100.0), "fiber": numpy.arange(1, 13), "fwhm": numpy.full(12, 3.0)})
+    index = linewidth.width_index(lines, reference)
+    assert index["total"] is not None
+    assert index["centre"] is None and index["ncentre"] == 0
+    assert index["corners"] is not None
+
+
+def test_width_index_header():
+    reference = linewidth.width_reference("LCB", "LR-R", "ThAr")
+    lines = reference_lines(reference, factor=1.1)
+    lines = lines[lines["fiber"] < 200]
+    index = linewidth.width_index(lines, reference)
+    header = linewidth.width_index_header(fits.Header(), index, "LCB LR-R ThAr")
+    assert header["FWREF"] == "LCB LR-R ThAr"
+    assert header["FWINDEX"] == pytest.approx(1.1)
+    assert header["FWINDCOR"] == pytest.approx(1.1)
+    # no lines in the centre
+    assert "FWINDCEN" not in header

@@ -97,6 +97,26 @@ fiber, pixel of the RSS, column of the detector, wavelength, FWHM in pixels and
 in wavelength, peak and whether the line is used in the model. See
 :mod:`megaradrp.processing.linewidth`.
 
+The width of the lines is compared with a reference for the instrument mode,
+VPH and lamp: a model of the same kind fitted to the lines of good arcs of the
+public archive, distributed with megaradrp (``line_width_reference.json``). The
+index of the width is the median of the ratio of the FWHM of the lines to the
+reference, in all the detector, in the centre (the middle third of the columns
+and of the fibers) and in the corners (the columns and fibers out of their
+middle third). In the good arcs of the archive the index has a scatter of 1-3
+%. A defocus of the spectrograph makes the lines wider in the centre or in the
+corners, depending on its sign.
+
+The index is stored in the field ``line_width`` of ``master_wlcalib``
+(``reference``, ``total``, ``centre``, ``corners`` and the number of lines in
+each zone) and in the header of ``fwhm_image`` (``FWREF``, ``FWINDEX``,
+``FWINDCEN``, ``FWINDCOR``). If the index is over 1.07 in any zone, the recipe
+warns that the lines are wider than the reference and suggests checking the
+focus of the spectrograph; if the total index is under 0.94, it warns that the
+reference may not apply. The index does not change the QC of the calibration.
+Without the lamp in the tags of the observation, or without a reference for
+the VPH and lamp, the index is not computed.
+
 Recipe, inputs and results
 ++++++++++++++++++++++++++
 

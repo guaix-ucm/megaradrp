@@ -18,9 +18,20 @@ sigma clipping, describes the FWHM over the detector.
 In the archive arcs, a polynomial of degree 6 in the column and 4 in the fiber
 leaves a held-out scatter of 3.4 % of the FWHM, as a binned median, with a
 scatter of the measurements of 2.3 %.
+
+The width of the lines of an arc is compared with a reference per
+instrument mode, VPH and lamp, a model of the same kind fitted to the lines
+of good arcs of the archive (``line_width_reference.json`` in
+:mod:`megaradrp.instrument`). The index of the width is the median
+ratio of the FWHM of the lines to the reference, in all the detector, in the
+centre and in the corners. Wider lines (an index over :data:`WIDTH_HIGH`)
+suggest a defocused spectrograph.
 """
 
+import functools
+import json
 import logging
+import pkgutil
 import warnings
 
 import numpy
@@ -55,6 +66,19 @@ MIN_RMS = 0.01
 MIN_NOISE = 1.0
 
 GAUSS_TO_FWHM = 2.0 * numpy.sqrt(2.0 * numpy.log(2.0))
+
+# reference of the width of the lines, in megaradrp.instrument (not in configs,
+# where numina reads all the JSON files as instrument configurations)
+WIDTH_REFERENCE = "line_width_reference.json"
+# index of the width: wider lines than the reference over WIDTH_HIGH (the
+# good arcs of the archive have a scatter of 1-3 %), and narrower lines than
+# the reference under WIDTH_LOW, then the reference is doubtful
+WIDTH_HIGH = 1.07
+WIDTH_LOW = 0.94
+# minimum number of lines for the index of a zone of the detector
+MIN_INDEX_LINES = 10
+# zones of the detector in the index
+WIDTH_ZONES = ("total", "centre", "corners")
 
 
 def _gauss(x, amp, mu, sigma, back):
@@ -320,3 +344,86 @@ def width_hdulist(image, lines, model):
     table = Table(lines, copy=True)
     table["used"] = model["used"] if model is not None else numpy.zeros(len(lines), dtype=bool)
     return fits.HDUList([hdu, fits.BinTableHDU(table, name="LINES")])
+
+
+def width_model_to_dict(model):
+    """The model, without the lines used, in a form that can be stored as JSON"""
+    return {
+        "degree": [int(d) for d in model["degree"]],
+        "coeff": numpy.asarray(model["coeff"]).tolist(),
+        "ncols": int(model["ncols"]),
+        "nfibers": int(model["nfibers"]),
+        "columns": [float(c) for c in model["columns"]],
+        "fibers": [float(f) for f in model["fibers"]],
+        "fwhm": [float(w) for w in model["fwhm"]],
+        "rms": float(model["rms"]),
+    }
+
+
+def width_model_from_dict(data):
+    """The model from its form in JSON, see :func:`width_model_to_dict`"""
+    model = dict(data)
+    model["degree"] = tuple(data["degree"])
+    model["coeff"] = numpy.array(data["coeff"], dtype=float)
+    for key in ("columns", "fibers", "fwhm"):
+        model[key] = tuple(data[key])
+    return model
+
+
+@functools.cache
+def _width_references():
+    return json.loads(pkgutil.get_data("megaradrp.instrument", WIDTH_REFERENCE))
+
+
+def width_reference(insmode, vph, lamp):
+    """Reference model of the FWHM of the lines for the instrument mode, VPH and lamp, or None
+
+    The references are models of the FWHM over the detector, see
+    :func:`fit_width_model`, fitted to the lines of good arcs of the archive.
+    """
+    data = _width_references()["references"].get(insmode, {}).get(vph, {}).get(lamp)
+    if data is None:
+        return None
+    return width_model_from_dict(data)
+
+
+def width_index(lines, reference, min_lines=MIN_INDEX_LINES):
+    """Width of the lines relative to the reference
+
+    The index is the median of the ratio of the FWHM of the lines to the
+    FWHM of the `reference` model at their column and fiber, in all the
+    detector ("total"), in the centre (the middle third of the columns and of
+    the fibers) and in the corners (outside the middle third of the columns
+    and of the fibers). A defocus makes the lines wider in the centre or in
+    the corners, depending on its sign.
+
+    Returns
+    -------
+    dict
+        The index in the zones "total", "centre" and "corners" (None with
+        fewer than `min_lines` lines in the zone), and the number of lines
+        in each zone, "nlines", "ncentre" and "ncorners".
+    """
+    column = numpy.asarray(lines["column"], dtype=float)
+    fiber = numpy.asarray(lines["fiber"], dtype=float)
+    ratio = numpy.asarray(lines["fwhm"], dtype=float) / evaluate_width_model(reference, column, fiber)
+    ncols, nfibers = reference["ncols"], reference["nfibers"]
+    mid_col = (column >= ncols / 3) & (column <= 2 * ncols / 3)
+    mid_fib = (fiber >= nfibers / 3) & (fiber <= 2 * nfibers / 3)
+    zones = {"total": numpy.ones(len(ratio), dtype=bool), "centre": mid_col & mid_fib, "corners": ~mid_col & ~mid_fib}
+    index = {}
+    for zone, count in zip(WIDTH_ZONES, ("nlines", "ncentre", "ncorners")):
+        mask = zones[zone]
+        index[zone] = round(float(numpy.median(ratio[mask])), 4) if mask.sum() >= min_lines else None
+        index[count] = int(mask.sum())
+    return index
+
+
+def width_index_header(header, index, reference_name):
+    """Store the index of the width (see :func:`width_index`) in the header of fwhm_image"""
+    header["FWREF"] = (reference_name, "Reference of the FWHM: mode, VPH and lamp")
+    comments = {"total": "all the detector", "centre": "the centre", "corners": "the corners"}
+    for zone, key in zip(WIDTH_ZONES, ("FWINDEX", "FWINDCEN", "FWINDCOR")):
+        if index[zone] is not None:
+            header[key] = (index[zone], f"FWHM / reference in {comments[zone]}")
+    return header

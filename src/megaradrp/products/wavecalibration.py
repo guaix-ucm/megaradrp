@@ -73,6 +73,15 @@ class WavelengthCalibration(BaseStructuredCalibration):
     measured, and, if measured, "rows" and "profile", the amplitude along the
     slit at those rows of the image. It is empty in calibrations made before it
     was measured, and in the VPHs where it is not measured.
+
+    `line_width` holds the width of the lines of the arc relative to a
+    reference (:func:`megaradrp.processing.linewidth.width_index`):
+    "reference", the instrument mode, VPH and lamp of the reference, "total",
+    "centre" and "corners", the median ratio of the FWHM of the lines to the
+    reference in all the detector, in its centre and in its corners, and
+    "nlines", "ncentre" and "ncorners", the number of lines. It is empty in
+    calibrations made before it was measured, and without a reference for
+    the VPH and lamp.
     """
 
     __tags__ = ["insmode", "vph"]
@@ -82,6 +91,7 @@ class WavelengthCalibration(BaseStructuredCalibration):
         self.contents = []
         self.global_offset = nppol.Polynomial([0.0])
         self.halo = {}
+        self.line_width = {}
 
     def tag_names(self):
         return ["insmode", "vph"]
@@ -97,6 +107,8 @@ class WavelengthCalibration(BaseStructuredCalibration):
         st["global_offset"] = self.global_offset.coef
         if self.halo:
             st["halo"] = dict(self.halo)
+        if self.line_width:
+            st["line_width"] = dict(self.line_width)
         return st
 
     def __setstate__(self, state):
@@ -104,6 +116,7 @@ class WavelengthCalibration(BaseStructuredCalibration):
 
         self.global_offset = nppol.Polynomial(state.get("global_offset", [0.0]))
         self.halo = dict(state.get("halo", {}))
+        self.line_width = dict(state.get("line_width", {}))
 
         self.contents = []
         # Handle dictionary

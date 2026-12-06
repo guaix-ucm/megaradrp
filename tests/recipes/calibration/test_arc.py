@@ -16,6 +16,7 @@ import matplotlib.pyplot as plt
 import numpy
 import numpy.polynomial.polynomial as nppol
 import pytest
+from astropy.table import Table
 from numina.array.wavecalib.solutionarc import CrLinear, SolutionArcCalibration
 from numina.core import DataFrame
 from numina.user.cli import main
@@ -23,6 +24,7 @@ from numina.util.node import Node
 
 import megaradrp.recipes.calibration.arc as arcmod
 from megaradrp.loader import load_drp
+from megaradrp.processing import linewidth
 from megaradrp.products.tracemap import GeometricTrace, TraceMap
 from megaradrp.products.wavecalibration import FiberSolutionArcCalibration, WavelengthCalibration
 from megaradrp.recipes.calibration.arc import ArcCalibrationRecipe
@@ -327,7 +329,7 @@ class Extractor(Node):
 def run_arc(monkeypatch, thar):
     """Run the recipe, with the reduction and the extraction replaced"""
 
-    def run(recipe, vph="LR-R", **kwds):
+    def run(recipe, vph="LR-R", speclamp=None, **kwds):
         catalog, rss = thar
         reduced = fits.HDUList([fits.PrimaryHDU(numpy.zeros((10, 10)))])
         monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: None)
@@ -339,6 +341,8 @@ def run_arc(monkeypatch, thar):
         header = raw_header(vph=vph, insmode="LCB")
         obresult = make_obresult("MegaraArcCalibration", header=header)
         obresult.tags = {"vph": vph, "insmode": "LCB"}
+        if speclamp is not None:
+            obresult.tags["speclamp"] = speclamp
         raw = fits.PrimaryHDU(header=header)
         raw.header["UUID"] = "11111111-2222-3333-4444-555555555555"
         obresult.frames = [DataFrame(frame=fits.HDUList([raw]))]
@@ -380,6 +384,107 @@ def test_arc_run_fwhm_image(run_arc, recipe):
     # one of every three fibers
     assert set(lines["fiber"]) == set(VALID[::3])
     assert numpy.allclose(fwhm_image[0].data, 1.5 * 2.3548, rtol=0.03)
+
+
+def test_arc_run_line_width(run_arc, recipe):
+    """The width of the lines relative to the reference, in master_wlcalib and in fwhm_image"""
+    result = run_arc(recipe, speclamp="ThAr")
+    line_width = result.master_wlcalib.line_width
+    assert line_width["reference"] == "LCB LR-R ThAr"
+    lines = result.fwhm_image.open()["LINES"].data
+    reference = linewidth.width_reference("LCB", "LR-R", "ThAr")
+    expected = numpy.median(lines["fwhm"] / linewidth.evaluate_width_model(reference, lines["column"], lines["fiber"]))
+    assert line_width["total"] == pytest.approx(expected, abs=1e-4)
+    assert line_width["nlines"] == len(lines)
+    # the synthetic traces are in fibers 10 to 120, none in the centre
+    assert line_width["centre"] is None
+    header = result.fwhm_image.open()[0].header
+    assert header["FWREF"] == "LCB LR-R ThAr"
+    assert header["FWINDEX"] == line_width["total"]
+    # the QC does not depend on the width
+    state = result.master_wlcalib.__getstate__()
+    assert state["line_width"] == line_width
+
+
+def test_arc_run_line_width_without_lamp(run_arc, recipe):
+    """Without the lamp in the tags there is no reference"""
+    result = run_arc(recipe)
+    assert result.master_wlcalib.line_width == {}
+    assert "FWINDEX" not in result.fwhm_image.open()[0].header
+    assert "line_width" not in result.master_wlcalib.__getstate__()
+
+
+def width_lines(factor, centre=1.0):
+    """Lines with the FWHM of the reference LCB LR-R ThAr times `factor`, and times `centre` in the centre"""
+    reference = linewidth.width_reference("LCB", "LR-R", "ThAr")
+    columns, fibers = numpy.meshgrid(numpy.arange(50, 4096, 200), numpy.arange(1, 624, 30))
+    columns, fibers = columns.ravel().astype(float), fibers.ravel()
+    fwhm = factor * linewidth.evaluate_width_model(reference, columns, fibers)
+    mid = (columns > 4096 / 3) & (columns < 2 * 4096 / 3) & (fibers > 623 / 3) & (fibers < 2 * 623 / 3)
+    fwhm[mid] *= centre
+    return Table({"column": columns, "fiber": fibers, "fwhm": fwhm})
+
+
+def lr_r_thar():
+    wlcalib = WavelengthCalibration(instrument="MEGARA")
+    wlcalib.tags = {"insmode": "LCB", "vph": "LR-R", "speclamp": "ThAr"}
+    return wlcalib
+
+
+@pytest.mark.parametrize(
+    "factor, centre, message",
+    [
+        (1.0, 1.0, None),
+        (1.1, 1.0, "wider than the reference LCB LR-R ThAr (total 1.100, centre 1.100, corners 1.100"),
+        (1.0, 1.2, "wider than the reference LCB LR-R ThAr (centre 1.200, limit 1.07), check the focus"),
+        (0.9, 1.0, "narrower than the reference LCB LR-R ThAr (0.900, limit 0.94), the reference may not apply"),
+    ],
+)
+def test_store_line_width_warnings(recipe, caplog, factor, centre, message):
+    """Warnings for lines wider (in any zone) or narrower than the reference"""
+    wlcalib = lr_r_thar()
+    header = fits.Header()
+    with caplog.at_level("INFO"):
+        recipe.store_line_width(width_lines(factor, centre), wlcalib, header)
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    if message is None:
+        assert warnings == []
+    else:
+        assert len(warnings) == 1 and message in warnings[0]
+    assert wlcalib.line_width["total"] == pytest.approx(factor)
+    assert header["FWINDEX"] == wlcalib.line_width["total"]
+
+
+def test_store_line_width_no_reference(recipe, caplog):
+    wlcalib = lr_r_thar()
+    wlcalib.tags["speclamp"] = "HgAr"
+    with caplog.at_level("INFO"):
+        recipe.store_line_width(width_lines(1.2), wlcalib, fits.Header())
+    assert wlcalib.line_width == {}
+    assert "no reference of the width of the lines for LCB LR-R HgAr" in caplog.text
+    assert "WARNING" not in [r.levelname for r in caplog.records]
+
+
+def test_store_line_width_few_lines(recipe, caplog):
+    wlcalib = lr_r_thar()
+    lines = width_lines(1.2)[:5]
+    with caplog.at_level("INFO"):
+        recipe.store_line_width(lines, wlcalib, fits.Header())
+    assert wlcalib.line_width == {}
+    assert "too few lines (5) to compare their width" in caplog.text
+
+
+def test_wlcalib_line_width_state():
+    """line_width is stored, and empty in calibrations made before it"""
+    wlcalib = lr_r_thar()
+    wlcalib.line_width = {"reference": "LCB LR-R ThAr", "total": 1.02}
+    state = wlcalib.__getstate__()
+    new = WavelengthCalibration.__new__(WavelengthCalibration)
+    new.__setstate__(state)
+    assert new.line_width == wlcalib.line_width
+    del state["line_width"]
+    new.__setstate__(state)
+    assert new.line_width == {}
 
 
 def test_arc_run_unknown_vph(run_arc, recipe):
