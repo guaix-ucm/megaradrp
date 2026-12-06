@@ -37,7 +37,7 @@ from megaradrp.ntypes import ProcessedFrame, ProcessedRSS
 from megaradrp.processing.aperture import ApertureExtractor
 from megaradrp.processing.arcqc import check_qc_wlcalib, flag_solutions
 from megaradrp.processing.fiberflat import Splitter, FlipLR
-from megaradrp.processing.halo import WINGS_VPH, measure_halo, wavelengths_of_columns
+from megaradrp.processing.halo import WINGS_VPH, measure_halo, measure_halo_profile, wavelengths_of_columns
 from megaradrp.core.recipe import MegaraBaseRecipe
 from megaradrp.products import WavelengthCalibration
 from megaradrp.products.wavecalibration import INTERPOLATED_FLAG, FiberSolutionArcCalibration
@@ -273,7 +273,7 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
         naxis1 = reduced_rss[0].shape[1]
         if data_wlcalib is None:
             flag_solutions(initial_data_wlcalib, naxis1, refined=False)
-            self.store_halo(reduced_rss[0].data, initial_data_wlcalib)
+            self.store_halo(reduced_rss[0].data, initial_data_wlcalib, rinput.master_apertures)
             return self.create_result(
                 reduced_image=reduced2d,
                 reduced_rss=reduced_rss,
@@ -285,18 +285,21 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
             data_wlcalib.tags = deepcopy(initial_data_wlcalib.tags)
             data_wlcalib.meta_info = deepcopy(initial_data_wlcalib.meta_info)
             flag_solutions(data_wlcalib, naxis1, refined=True)
-            self.store_halo(reduced_rss[0].data, data_wlcalib)
+            self.store_halo(reduced_rss[0].data, data_wlcalib, rinput.master_apertures)
             return self.create_result(
                 reduced_image=reduced2d, reduced_rss=reduced_rss, master_wlcalib=data_wlcalib, fwhm_image=fwhm_image
             )
 
-    def store_halo(self, rss_data, wlcalib):
+    def store_halo(self, rss_data, wlcalib, apertures=None):
         """Measure the halo of the bright lines and store it in `wlcalib`.
 
-        The spectrum is the trimmed mean of the 40 central fibers of the
-        extracted RSS (a narrow band, because the lines are curved and the RSS
-        is not resampled in wavelength); see
-        :func:`megaradrp.processing.halo.measure_halo`.
+        The amplitude at the centre of the slit is measured in the trimmed mean
+        of the 40 central fibers of the extracted RSS (a narrow band, because
+        the lines are curved and the RSS is not resampled in wavelength); see
+        :func:`megaradrp.processing.halo.measure_halo`. With the `apertures`
+        (TraceMap or ModelMap), the profile along the slit is measured as well,
+        with the rows of the fibers at the centre of the detector; see
+        :func:`megaradrp.processing.halo.measure_halo_profile`.
         """
         from scipy.stats import trim_mean
 
@@ -316,6 +319,20 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
             return
         wlcalib.halo = {"amplitude": round(float(amplitude), 5), "nlines": nlines}
         self.logger.info("halo of the bright lines: amplitude %.4f (%d lines)", amplitude, nlines)
+        if apertures is None:
+            return
+        xc = 0.5 * (rss_data.shape[1] - 1)
+        fiber_rows = {ap.fibid: float(ap.aper_center()(xc)) for ap in apertures.contents if ap.valid}
+        rows, profile = measure_halo_profile(rss_data, wlcalib, fiber_rows, wings=WINGS_VPH[vph])
+        if rows:
+            wlcalib.halo["rows"] = [round(r, 1) for r in rows]
+            wlcalib.halo["profile"] = [round(a, 5) for a in profile]
+            self.logger.info(
+                "halo of the bright lines along the slit: amplitude %.4f-%.4f in %d bands",
+                min(profile),
+                max(profile),
+                len(rows),
+            )
 
     def calc_fwhm_of_line(self, row, peak_int, lwidth=20):
         """

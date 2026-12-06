@@ -69,8 +69,10 @@ class WavelengthCalibration(BaseStructuredCalibration):
 
     `halo` holds the halo of the bright lines measured in the arc
     (:mod:`megaradrp.processing.halo`): "amplitude", the fraction of the flux
-    in the halo, and "nlines", the number of lines measured. It is empty in
-    calibrations made before it was measured.
+    in the halo at the centre of the slit, "nlines", the number of lines
+    measured, and, if measured, "rows" and "profile", the amplitude along the
+    slit at those rows of the image. It is empty in calibrations made before it
+    was measured, and in the VPHs where it is not measured.
     """
 
     __tags__ = ["insmode", "vph"]

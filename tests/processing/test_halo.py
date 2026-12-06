@@ -1,9 +1,11 @@
+import functools
 import logging
 from types import SimpleNamespace
 
 import astropy.io.fits as fits
 import numpy
 import pytest
+from numpy.polynomial.polynomial import polyval
 
 from megaradrp.processing.halo import (
     RING,
@@ -12,6 +14,7 @@ from megaradrp.processing.halo import (
     correct_halo,
     halo_kernel,
     measure_halo,
+    measure_halo_profile,
     wavelengths_of_columns,
 )
 from megaradrp.products.wavecalibration import WavelengthCalibration
@@ -139,6 +142,68 @@ def test_correct_halo_2d():
     assert corr.sum() == pytest.approx(img.sum(), rel=0.01)
 
 
+def test_correct_halo_amplitude_per_row():
+    ny, nx = 400, 1100
+    img = numpy.zeros((ny, nx))
+    yy, xx = numpy.mgrid[0:ny, 0:nx]
+    for y0, x0 in ((60, 300), (200, 750), (340, 600)):
+        img += 1e4 * numpy.exp(-0.5 * (((yy - y0) / 2.0) ** 2 + ((xx - x0) / 1.5) ** 2))
+    wl = numpy.linspace(6800.0, 6400.0, nx)
+    amp = numpy.linspace(0.18, 0.06, ny)
+    # the halo of each point depends on its row
+    obs = (1 - amp[:, numpy.newaxis]) * img + convolve_halo(amp[:, numpy.newaxis] * img, wl)
+    halo = numpy.abs(obs - img).max()
+    corr = correct_halo(obs, amp, wl)
+    assert numpy.abs(corr - img).max() < 0.05 * halo
+    assert corr.sum() == pytest.approx(img.sum(), rel=0.01)
+    # a constant amplitude leaves much more
+    assert numpy.abs(correct_halo(obs, amp.mean(), wl) - img).max() > 0.2 * halo
+
+
+def _curved_rss(amps, nfib=200, ncols=4096):
+    """RSS of an arc with curved lines and a halo amplitude amps(fiber).
+
+    The solution of each fiber is shifted by up to 6 A, so that the lines move
+    by up to 20 columns between the middle and the ends of the slit.
+    """
+    rss, contents = _curved_rss_data(amps, nfib, ncols)
+    return rss.copy(), SimpleNamespace(halo={}, contents=contents, tags={"vph": "LR-R"})
+
+
+@functools.lru_cache
+def _curved_rss_data(amps, nfib, ncols):
+    pix = numpy.arange(ncols) + 1.0
+    lines = 6100.0 + 0.3 * numpy.array([600, 1300, 2000, 2700, 3400])
+    contents, rss = [], numpy.zeros((nfib, ncols))
+    for f in range(1, nfib + 1):
+        coeff = [6100.0 + 6.0 * ((f - nfib / 2) / (nfib / 2)) ** 2, 0.3]
+        wl = polyval(pix, coeff)
+        spec = numpy.full(ncols, 10.0)
+        for lam in lines:
+            spec += 5000.0 * numpy.exp(-0.5 * ((wl - lam) / 0.45) ** 2)
+        # the scale of the kernel changes by 0.1 %: that of the middle fiber
+        rss[f - 1] = _add_halo(spec, amps(f), polyval(pix, [6100.0, 0.3]))
+        contents.append(SimpleNamespace(fibid=f, valid=True, solution=SimpleNamespace(coeff=coeff)))
+    return rss, contents
+
+
+def _amps(fiber):
+    return 0.15 - 0.0004 * fiber
+
+
+def test_measure_halo_profile():
+    rss, wlcalib = _curved_rss(_amps)
+    fiber_rows = {f: 10.0 * f for f in range(1, 201)}
+    rows, profile = measure_halo_profile(rss, wlcalib, fiber_rows, wings=0.0)
+    assert len(rows) == 4
+    assert rows == sorted(rows)
+    for row, amp in zip(rows, profile):
+        assert amp == pytest.approx(_amps(row / 10.0), abs=0.005)
+    # less than 3 bands
+    few = {f: 10.0 * f for f in range(1, 80)}
+    assert measure_halo_profile(rss, wlcalib, few, wings=0.0) == ([], [])
+
+
 def _fake_wlcalib(halo, ncols=4096, vph="LR-R"):
     # lambda = 6100 + 0.3 * x, x the 1-based column of the (flipped) RSS
     sol = SimpleNamespace(coeff=[6100.0, 0.3])
@@ -165,6 +230,24 @@ def test_apply_halo_correction(caplog):
     assert apply_halo_correction(img, _fake_wlcalib({"amplitude": 0.1, "nlines": 4})) == 0.1
     assert img[0].header["HALOAMP"] == 0.1
     assert img[0].data.dtype == numpy.float32
+
+
+def test_apply_halo_correction_profile(caplog):
+    data = numpy.zeros((300, 600), dtype="float32")
+    data[[50, 250], 300] = 1e4
+    halo = {"amplitude": 0.1, "nlines": 4, "rows": [0.0, 299.0], "profile": [0.15, 0.05]}
+    img = fits.HDUList([fits.PrimaryHDU(data.copy())])
+    with caplog.at_level(logging.INFO):
+        assert apply_halo_correction(img, _fake_wlcalib(halo)) == 0.1
+    assert "0.0500-0.1500 along the slit" in caplog.text
+    assert img[0].header["HALOAMP"] == 0.1
+    # the halo removed around each point (the point itself gets its flux back)
+    # follows the amplitude of its row
+    removed = data - img[0].data
+    removed[[50, 250], 300] = 0.0
+    low = removed[0:110, 230:370].sum()
+    high = removed[190:300, 230:370].sum()
+    assert low > 2 * high > 0
 
 
 def test_apply_halo_correction_vph_not_measured(caplog):
@@ -202,6 +285,16 @@ def test_arc_recipe_stores_halo():
     ArcCalibrationRecipe().store_halo(rss, wlcalib)
     assert wlcalib.halo["nlines"] == 5
     assert wlcalib.halo["amplitude"] == pytest.approx(0.1, abs=0.01)
+    # the profile along the slit, with the rows of the apertures
+    rss, wlcalib = _curved_rss(_amps)
+    apertures = SimpleNamespace(
+        contents=[
+            SimpleNamespace(fibid=f, valid=True, aper_center=lambda f=f: (lambda x: 10.0 * f)) for f in range(1, 201)
+        ]
+    )
+    ArcCalibrationRecipe().store_halo(rss, wlcalib, apertures)
+    assert len(wlcalib.halo["rows"]) == 4
+    assert wlcalib.halo["profile"][0] == pytest.approx(_amps(wlcalib.halo["rows"][0] / 10.0), abs=0.005)
     # not measured in the blue VPHs
     wlcalib = _fake_wlcalib({}, vph="LR-B")
     ArcCalibrationRecipe().store_halo(rss, wlcalib)

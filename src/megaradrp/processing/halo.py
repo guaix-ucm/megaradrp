@@ -21,13 +21,16 @@ nearly always share the state.
 
 The halo is modelled as::
 
-    observed = (1 - A) * image + A * (K * image)
+    observed = (1 - A) * image + K * (A * image)
 
 where K is a normalised 2D kernel, the sum of two Gaussian annuli whose radii
 and widths scale with the wavelength (:data:`RING`), and A the amplitude, the
-fraction of the flux in the halo. The amplitude is measured in the arc
-(:func:`measure_halo`, ArcCalibration recipe) and stored in the wavelength
-calibration; :func:`correct_halo` removes the halo from a 2D image.
+fraction of the flux in the halo. A depends on the position along the slit:
+in the archive arcs it is ~20 % lower in the upper part of the slit than in
+the lower half, and the profile changes from night to night. The amplitude is
+measured in the arc (:func:`measure_halo` at the centre of the slit,
+:func:`measure_halo_profile` along it, ArcCalibration recipe) and stored in the
+wavelength calibration; :func:`correct_halo` removes the halo from a 2D image.
 """
 
 import functools
@@ -36,6 +39,7 @@ import logging
 import numpy
 from numpy.polynomial.polynomial import polyval
 from scipy.signal import fftconvolve, find_peaks
+from scipy.stats import trim_mean
 
 _logger = logging.getLogger(__name__)
 
@@ -73,6 +77,11 @@ MIN_PEAK = 500.0
 NLINES = 12
 # Amplitudes below this are not corrected
 MIN_AMPLITUDE = 0.005
+# Bands of fibers to measure the amplitude along the slit: width, step and
+# minimum number of lines (one line gives outliers in arcs with few lines)
+BAND_FIBERS = 40
+BAND_STEP = 50
+BAND_MIN_LINES = 2
 
 
 def halo_kernel(wavelength):
@@ -137,13 +146,18 @@ def convolve_halo(data, wavelengths):
 def correct_halo(data, amplitude, wavelengths, niter=2):
     """Remove the halo of amplitude `amplitude` from `data`.
 
-    Solves ``data = (1 - A) J + A (K * J)`` for J by fixed-point iteration,
-    starting from J = data.
+    Solves ``data = (1 - A) J + K * (A J)`` for J by fixed-point iteration,
+    starting from J = data. `amplitude` is a number, or for a 2D image an
+    array with the amplitude of each row: the fraction of the light of a point
+    that goes to the halo depends on its position along the slit.
     """
     data = numpy.asarray(data, dtype=float)
+    amp = numpy.asarray(amplitude, dtype=float)
+    if amp.ndim == 1:
+        amp = amp[:, numpy.newaxis]
     result = data
     for _ in range(niter):
-        result = (data - amplitude * convolve_halo(result, wavelengths)) / (1 - amplitude)
+        result = (data - convolve_halo(amp * result, wavelengths)) / (1 - amp)
     return result
 
 
@@ -243,6 +257,61 @@ def _amplitude(spec, clean, lines, wavelengths, wings):
     return num / den
 
 
+def measure_halo_profile(rss_data, wlcalib, fiber_rows, wings=WINGS):
+    """Amplitude of the halo along the slit, in bands of fibers.
+
+    In each band of BAND_FIBERS fibers, every BAND_STEP fibers, the spectra are
+    resampled to the wavelengths of the middle fiber with their own solutions
+    (the lines are curved in the RSS: the mean of fibers not aligned
+    overestimates the amplitude towards the ends of the slit), and their
+    trimmed mean is measured with :func:`measure_halo` (bands with less than
+    BAND_MIN_LINES lines are dropped). The amplitudes are smoothed with a
+    running median of 3 bands.
+
+    Parameters
+    ----------
+    rss_data : numpy.ndarray
+        Extracted RSS, row i is the fiber i + 1, wavelength solutions in its
+        columns
+    wlcalib : WavelengthCalibration
+    fiber_rows : dict
+        Row of the image of each fiber (fibid), at the centre of the detector
+    wings : float
+        Level of the normal wings of the lines (:data:`WINGS_VPH`)
+
+    Returns
+    -------
+    rows, amplitudes : list
+        Row of the image of the centre of each band, increasing, and the
+        amplitude measured in it; empty with less than 3 bands
+    """
+    solutions = {c.fibid: numpy.asarray(c.solution.coeff, dtype=float) for c in wlcalib.contents if c.valid}
+    nfib, ncols = rss_data.shape
+    pix = numpy.arange(ncols) + 1.0
+    bands = []
+    for first in range(1, nfib + 1, BAND_STEP):
+        fibers = [f for f in range(first, min(first + BAND_FIBERS, nfib + 1)) if f in solutions and f in fiber_rows]
+        if len(fibers) < BAND_FIBERS // 2:
+            continue
+        reference = polyval(pix, solutions[fibers[len(fibers) // 2]])
+        aligned = []
+        for f in fibers:
+            wl = polyval(pix, solutions[f])
+            order = numpy.argsort(wl)
+            aligned.append(numpy.interp(reference, wl[order], rss_data[f - 1][order]))
+        amplitude, nlines = measure_halo(trim_mean(aligned, 0.1, axis=0), reference, wings=wings)
+        if amplitude is not None and nlines >= BAND_MIN_LINES:
+            bands.append((float(numpy.median([fiber_rows[f] for f in fibers])), amplitude))
+    if len(bands) < 3:
+        return [], []
+    bands.sort()
+    rows = [b[0] for b in bands]
+    amps = numpy.array([b[1] for b in bands])
+    smooth = amps.copy()
+    smooth[1:-1] = numpy.median([amps[:-2], amps[1:-1], amps[2:]], axis=0)
+    return rows, [float(a) for a in smooth]
+
+
 def wavelengths_of_columns(wlcalib, ncols, flipped=True):
     """Wavelength (A) of each column, from the solution of a central fiber.
 
@@ -262,11 +331,15 @@ def wavelengths_of_columns(wlcalib, ncols, flipped=True):
 def apply_halo_correction(img, wlcalib, logger=None):
     """Remove the halo from the 2D image `img` (HDUList), in place.
 
-    The amplitude is that measured in the arc, stored in `wlcalib.halo`.
-    Returns the amplitude used, or None if nothing was done.
+    The amplitude is that measured in the arc, stored in `wlcalib.halo`: the
+    profile along the slit (``rows``, ``profile``) if present, interpolated to
+    every row of the image, or else the amplitude at the centre of the slit.
+    Returns the amplitude at the centre of the slit, or None if nothing was
+    done.
     """
     logger = logger or _logger
-    amplitude = getattr(wlcalib, "halo", {}).get("amplitude")
+    halo = getattr(wlcalib, "halo", {})
+    amplitude = halo.get("amplitude")
     vph = getattr(wlcalib, "tags", {}).get("vph")
     if amplitude is None and vph not in WINGS_VPH:
         logger.info("the halo of the bright lines is not measured for %s: the halo is not corrected", vph)
@@ -277,7 +350,8 @@ def apply_halo_correction(img, wlcalib, logger=None):
             "or no isolated bright lines in the arc): the halo is not corrected"
         )
         return None
-    if amplitude < MIN_AMPLITUDE:
+    rows, profile = halo.get("rows", []), halo.get("profile", [])
+    if max([amplitude] + list(profile)) < MIN_AMPLITUDE:
         logger.info("halo amplitude %.4f below %.3f: the halo is not corrected", amplitude, MIN_AMPLITUDE)
         return None
     data = img[0].data
@@ -285,9 +359,19 @@ def apply_halo_correction(img, wlcalib, logger=None):
     if wavelengths is None:
         logger.warning("no valid wavelength solution: the halo is not corrected")
         return None
-    logger.info("correcting the halo of the bright lines, amplitude %.4f", amplitude)
-    img[0].data = correct_halo(data, amplitude, wavelengths).astype(data.dtype)
     hdr = img[0].header
-    hdr["HALOAMP"] = (round(float(amplitude), 5), "Amplitude of the halo subtracted")
-    hdr["history"] = f"Halo of the bright lines subtracted, amplitude {amplitude:.4f}"
+    if len(rows) >= 2:
+        amp_rows = numpy.interp(numpy.arange(data.shape[0]), rows, profile)
+        logger.info(
+            "correcting the halo of the bright lines, amplitude %.4f-%.4f along the slit", min(profile), max(profile)
+        )
+        hdr["history"] = (
+            f"Halo of the bright lines subtracted, amplitude {min(profile):.4f}-{max(profile):.4f} along the slit"
+        )
+    else:
+        amp_rows = amplitude
+        logger.info("correcting the halo of the bright lines, amplitude %.4f", amplitude)
+        hdr["history"] = f"Halo of the bright lines subtracted, amplitude {amplitude:.4f}"
+    img[0].data = correct_halo(data, amp_rows, wavelengths).astype(data.dtype)
+    hdr["HALOAMP"] = (round(float(amplitude), 5), "Amplitude of the halo, centre of the slit")
     return amplitude
