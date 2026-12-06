@@ -12,6 +12,7 @@
 from copy import deepcopy
 import errno
 import os
+import warnings
 
 from astropy.io import fits
 import numpy
@@ -42,8 +43,6 @@ from megaradrp.core.recipe import MegaraBaseRecipe
 from megaradrp.products import WavelengthCalibration
 from megaradrp.products.wavecalibration import INTERPOLATED_FLAG, FiberSolutionArcCalibration
 import megaradrp.requirements as reqs
-
-from megaradrp.instrument import vph_thr_arc
 
 LABEL_REJECTED = "rejected by the model of the coefficients, interpolated in the second pass"
 LABEL_INTERPOLATED = "refined from the coefficients interpolated from the other fibers"
@@ -235,19 +234,6 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
 
         self.logger.info("extract fibers, %i", len(rinput.master_apertures.contents))
 
-        current_vph = rinput.obresult.tags["vph"]
-        current_insmode = rinput.obresult.tags["insmode"]
-
-        if current_insmode in vph_thr_arc and current_vph in vph_thr_arc[current_insmode]:
-            threshold = vph_thr_arc[current_insmode][current_vph]["threshold"]
-            min_distance = vph_thr_arc[current_insmode][current_vph]["min_distance"]
-            self.logger.info("rel threshold for %s is %4.2f", current_vph, threshold)
-        else:
-            threshold = 0.02
-            min_distance = 10.0
-            self.logger.info("rel threshold not defined for %s, using %4.2f", current_vph, threshold)
-            self.logger.info("min dist not defined for %s, using %4.2f", current_vph, min_distance)
-
         # WL calibration goes here
         initial_data_wlcalib, data_wlcalib, fwhm_image = self.calibrate_wl(
             reduced_rss[0].data,
@@ -255,8 +241,6 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
             rinput.polynomial_degree,
             rinput.master_apertures,
             rinput.nlines,
-            threshold=threshold,
-            min_distance=min_distance,
             debugplot=debugplot,
             store_pdf_with_refined_fits=rinput.store_pdf_with_refined_fits,
         )
@@ -335,14 +319,16 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
             )
 
     def calc_fwhm_of_line(self, row, peak_int, lwidth=20):
-        """
-        Compute FWHM of lines in spectra
+        """Peak and FWHM of the line in the pixel `peak_int` of the spectrum `row`
+
+        The FWHM is measured in a window of `lwidth` pixels at each side of
+        the line, cut at the borders of the spectrum.
         """
         import numina.array.fwhm as fmod
 
-        # FIXME: this could wrap around the image
-        qslit = row[peak_int - lwidth : peak_int + lwidth]
-        return fmod.compute_fwhm_1d_simple(qslit, lwidth)
+        start = max(peak_int - lwidth, 0)
+        qslit = row[start : peak_int + lwidth]
+        return fmod.compute_fwhm_1d_simple(qslit, peak_int - start)
 
     def calibrate_wl(
         self,
@@ -351,11 +337,24 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
         poldeg,
         tracemap,
         nlines,
-        threshold=0.27,
-        min_distance=30,
+        threshold=None,
+        min_distance=None,
         debugplot=0,
         store_pdf_with_refined_fits=0,
     ):
+        """Wavelength calibration of the fibers of the RSS of an arc
+
+        Returns the initial calibration, the refined calibration (None
+        if the catalog has no lines with flag 0) and the image of the FWHM.
+        `threshold` and `min_distance` are not used, and are deprecated.
+        """
+        if threshold is not None or min_distance is not None:
+            warnings.warn(
+                "the arguments threshold and min_distance of calibrate_wl are not used, "
+                "they are deprecated and will be removed",
+                DeprecationWarning,
+                stacklevel=2,
+            )
 
         if len(poldeg) == 1:
             poldeg_initial = poldeg[0]
@@ -412,14 +411,13 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
 
         initial_data_wlcalib = WavelengthCalibration(instrument="MEGARA")
         initial_data_wlcalib.total_fibers = tracemap.total_fibers
+        fwhm_errors = 0
+        self.logger.info("first pass: calibrating the fibers with the %s brightest lines", nlines)
         for trace in tracemap.contents:
             fibid = trace.fibid
             idx = trace.fibid - 1
 
             if trace.valid:
-                self.logger.info("-" * 52)
-                self.logger.info("Starting row %d, fibid %d", idx, fibid)
-
                 row = rss[idx]
 
                 try:
@@ -435,8 +433,6 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                         sigma_gaussian_filtering=0,
                         minimum_gaussian_filtering=0,
                     )
-                    self.logger.info("number of peaks (expected): %s", str(nlines))
-                    self.logger.info("number of peaks (found)...: %d", len(fxpeaks))
 
                     # use channels (pixels from 1 to naxis1)
                     xchannel = fxpeaks + 1.0
@@ -462,8 +458,6 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                         debugplot=debugplot,
                     )
 
-                    self.logger.info("Solution for row %d completed", idx)
-                    self.logger.info("Fitting solution for row %d", idx)
                     solution_wv = fit_list_of_wvfeatures(
                         list_of_wvfeatures,
                         naxis1_arc=naxis1,
@@ -474,11 +468,14 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                         plot_title=None,
                     )
 
-                    self.logger.info(
-                        "linear crval1, cdelt1: %f %f", solution_wv.cr_linear.crval, solution_wv.cr_linear.cdelt
+                    self.logger.debug(
+                        "fibid %d: %d peaks, linear crval1 %f, cdelt1 %f, coefficients %s",
+                        fibid,
+                        len(fxpeaks),
+                        solution_wv.cr_linear.crval,
+                        solution_wv.cr_linear.cdelt,
+                        solution_wv.coeff,
                     )
-
-                    self.logger.info("fitted coefficients %s", solution_wv.coeff)
 
                     # store results for plotting
                     plot_tracenumber.append(fibid)
@@ -499,10 +496,11 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                         try:
                             peak, fwhm = self.calc_fwhm_of_line(row, peak_int, lwidth=20)
                         except Exception as error:
-                            self.logger.warning("%s", error)
-                            self.logger.warning("error in feature %s", feature)
-                            # workaround
-                            peak = row[peak_int]
+                            self.logger.debug(
+                                "FWHM of the line at %s in fibid %d not measured: %s", feature.xpos, fibid, error
+                            )
+                            fwhm_errors += 1
+                            peak = row[min(max(peak_int, 0), naxis1 - 1)]
                             fwhm = 0.0
                         # I would call this peak instead...
                         feature.peak = peak
@@ -512,17 +510,18 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                     initial_data_wlcalib.contents.append(new)
 
                 except (ValueError, TypeError, IndexError) as error:
-                    self.logger.warning("%s", error)
-                    self.logger.warning("problem in row %d, fibid %d", idx, fibid)
+                    self.logger.warning("no solution for fibid %d in the first pass: %s", fibid, error)
                     initial_data_wlcalib.error_fitting.append(fibid)
                     error_contador += 1
 
             else:
-                self.logger.info("skipping row %d, fibid %d, not extracted", idx, fibid)
+                self.logger.debug("skipping fibid %d, not extracted", fibid)
                 missing_fib += 1
                 initial_data_wlcalib.missing_fibers.append(fibid)
 
         missing_fib += add_untraced_fibers(tracemap, initial_data_wlcalib)
+        if fwhm_errors:
+            self.logger.warning("FWHM not measured in %d lines, set to 0", fwhm_errors)
         self.logger.info("Errors in fitting: %s", error_contador)
         self.logger.info("Missing fibers: %s", missing_fib)
 
@@ -579,12 +578,11 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                             if exc.errno != errno.EEXIST:
                                 raise
             # refine wavelength calibration polynomial for each valid fiber
+            self.logger.info("second pass: refining the fibers")
             for trace in tracemap.contents:
                 fibid = trace.fibid
                 idx = trace.fibid - 1
                 if trace.valid:
-                    self.logger.info("-" * 52)
-                    self.logger.info("Starting row %d, fibid %d", idx, fibid)
                     # select spectrum for current fiber
                     row = rss[idx]
                     naxis1 = row.shape[0]
@@ -631,9 +629,15 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                         crmin1_linear = poly_refined(1)
                         crmax1_linear = poly_refined(naxis1)
                         cdelt1_linear = (crmax1_linear - crmin1_linear) / (naxis1 - 1)
-                        self.logger.info("linear crval1, cdelt1: %f %f", crmin1_linear, cdelt1_linear)
-                        self.logger.info("fitted coefficients %s", poly_refined.coef)
-                        self.logger.info("npoints_eff, residual_std: %d %f", npoints_eff, residual_std)
+                        self.logger.debug(
+                            "fibid %d: linear crval1 %f, cdelt1 %f, coefficients %s, npoints_eff %d, residual_std %f",
+                            fibid,
+                            crmin1_linear,
+                            cdelt1_linear,
+                            poly_refined.coef,
+                            npoints_eff,
+                            residual_std,
+                        )
                         cr_linear = CrLinear(
                             crpix=1.0,
                             crval=crmin1_linear,
@@ -660,10 +664,11 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                         plot_cdelt1.append(cdelt1_linear)
                         plot_coeff.append(poly_refined.coef)
                     else:
-                        self.logger.error("error in row %d, fibid %d", idx, fibid)
+                        self.logger.warning("no refined solution for fibid %d", fibid)
                         data_wlcalib.error_fitting.append(fibid)
+                        error_contador += 1
                 else:
-                    self.logger.info("skipping row %d, fibid %d, not extracted", idx, fibid)
+                    self.logger.debug("skipping fibid %d, not extracted", fibid)
                     missing_fib += 1
                     data_wlcalib.missing_fibers.append(fibid)
 

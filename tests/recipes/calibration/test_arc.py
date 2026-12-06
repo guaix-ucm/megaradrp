@@ -152,6 +152,21 @@ def test_calibrate_wl_ypos(thne, recipe):
         assert feature.ypos == pytest.approx(10.0 + 6.5 * 10 + 0.001 * column)
 
 
+def test_calc_fwhm_of_line_border(recipe):
+    """The FWHM of a line near the border of the spectrum is measured"""
+    x = numpy.arange(4096)
+    peak, fwhm = recipe.calc_fwhm_of_line(5.0 + 100 * numpy.exp(-0.5 * ((x - 3) / 1.5) ** 2), 3)
+    assert peak == pytest.approx(105.0)
+    assert fwhm == pytest.approx(1.5 * 2.3548, abs=0.15)
+
+
+def test_calibrate_wl_threshold_deprecated(thne, recipe):
+    """threshold and min_distance are not used"""
+    catalog, rss = thne
+    with pytest.warns(DeprecationWarning, match="threshold and min_distance"):
+        recipe.calibrate_wl(rss, catalog, [3], make_tracemap([10]), [0], threshold=0.0, min_distance=10)
+
+
 @pytest.mark.parametrize("npoints", [3, 4])
 def test_calibrate_wl_refined_few_lines(thar, recipe, monkeypatch, npoints):
     """A refined solution fitted with no more lines than coefficients is an error (#367)"""
@@ -402,11 +417,9 @@ def test_arc_run(run_arc, recipe):
     assert numpy.allclose(rss[VALID[0] - 1], Extractor.rss[VALID[0] - 1])
 
 
-def test_arc_run_vph_without_threshold(run_arc, recipe, caplog):
+def test_arc_run_unknown_vph(run_arc, recipe):
     """Without refinement, the result is the initial calibration"""
-    caplog.set_level("INFO")
     result = run_arc(recipe, vph="XX-X", polynomial_degree=[3])
-    assert "rel threshold not defined for XX-X" in caplog.text
     assert len(result.master_wlcalib.contents) == len(VALID)
 
 
