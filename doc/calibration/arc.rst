@@ -75,6 +75,28 @@ image before the extraction with ``halo_correction: true``, using the profile
 (or the amplitude at the centre, for calibrations without it); the corrected
 image gets the keyword ``HALOAMP``. See :mod:`megaradrp.processing.halo`.
 
+Width of the lines
+++++++++++++++++++
+
+The result ``fwhm_image`` describes the FWHM of the arc lines, along the
+spectral direction, over the detector. The FWHM is measured with a Gaussian fit
+plus a constant background in one of every three fibers, only in bright lines
+that are isolated (no other peak above 3 % of the line within 10 pixels) and
+not saturated in the reduced image. A 2D Legendre polynomial of degree 6 in the
+column and 4 in the fiber, fitted with sigma clipping, describes the FWHM; in
+the archive arcs it follows the lines with a scatter of about 3 % of the FWHM.
+
+``fwhm_image`` has the model evaluated in each pixel of the detector, in
+pixels, with the fiber of the pixel interpolated between the traces. Out of
+the columns and fibers of the lines, the model takes the value of the border,
+and it is limited to the range of FWHM of the lines. The header has the model
+(keywords ``FWDEG1``, ``FWDEG2``, ``FWCi_j``, ...), the number of lines
+(``FWNLINES``, ``FWNUSED``), their median FWHM (``FWMEDIAN``) and the rms of
+the residuals (``FWRMS``). The extension ``LINES`` has the lines measured:
+fiber, pixel of the RSS, column of the detector, wavelength, FWHM in pixels and
+in wavelength, peak and whether the line is used in the model. See
+:mod:`megaradrp.processing.linewidth`.
+
 Recipe, inputs and results
 ++++++++++++++++++++++++++
 

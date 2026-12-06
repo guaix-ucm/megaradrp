@@ -10,7 +10,6 @@
 """Tests for the arc mode recipe module."""
 
 import pathlib
-import types
 
 from astropy.io import fits
 import matplotlib.pyplot as plt
@@ -103,11 +102,8 @@ def make_tracemap(valid=VALID, slope=0.0):
 
 
 @pytest.fixture
-def recipe(monkeypatch):
-    """The recipe, the image of the FWHM is slow to compute"""
-    recipe = ArcCalibrationRecipe()
-    monkeypatch.setattr(recipe, "generate_fwhm_image", lambda solutions, **kwds: numpy.zeros((2, 2)))
-    return recipe
+def recipe():
+    return ArcCalibrationRecipe()
 
 
 def wl_error(solution, fibid):
@@ -119,7 +115,7 @@ def test_calibrate_wl(thne, recipe):
     """Without lines with flag 0, there is no refinement"""
     catalog, rss = thne
     # fiber 5 has a trace but no lines
-    initial, refined, fwhm_image = recipe.calibrate_wl(rss, catalog, [3], make_tracemap(VALID + [5]), [0])
+    initial, refined = recipe.calibrate_wl(rss, catalog, [3], make_tracemap(VALID + [5]), [0])
     assert refined is None
     assert initial.error_fitting == [5]
     assert len(initial.missing_fibers) == 623 - len(VALID) - 1
@@ -130,13 +126,12 @@ def test_calibrate_wl(thne, recipe):
         for feature in fibsol.solution.features:
             assert feature.ypos == 10.0 + 6.5 * fibsol.fibid
             assert feature.fwhm > 0
-    assert fwhm_image[0].data.shape == (2, 2)
 
 
 def test_calibrate_wl_fwhm(thne, recipe):
     """The FWHM of the lines is measured in their pixel of the RSS (#367)"""
     catalog, rss = thne
-    initial, _, _ = recipe.calibrate_wl(rss, catalog, [3], make_tracemap([10]), [0])
+    initial, _ = recipe.calibrate_wl(rss, catalog, [3], make_tracemap([10]), [0])
     features = [feature for feature in initial.contents[0].solution.features if 100 < feature.xpos < 4000]
     # the FWHM is measured around the pixel of the peak, it is overestimated up to 0.2
     # pixels when the line is in the border of a pixel
@@ -146,7 +141,7 @@ def test_calibrate_wl_fwhm(thne, recipe):
 def test_calibrate_wl_ypos(thne, recipe):
     """The y of the lines is that of the trace in their column of the detector, the RSS is flipped (#367)"""
     catalog, rss = thne
-    initial, _, _ = recipe.calibrate_wl(rss, catalog, [3], make_tracemap([10], slope=0.001), [0])
+    initial, _ = recipe.calibrate_wl(rss, catalog, [3], make_tracemap([10], slope=0.001), [0])
     for feature in initial.contents[0].solution.features:
         column = 4096 - feature.xpos
         assert feature.ypos == pytest.approx(10.0 + 6.5 * 10 + 0.001 * column)
@@ -169,7 +164,7 @@ def test_calibrate_wl_refined_few_lines(thar, recipe, monkeypatch, npoints):
         return poly_initial, {"npoints": npoints, "robust_std": 0.0}
 
     monkeypatch.setattr(arcmod, "refine_arccalibration", refine_arccalibration)
-    _, refined, _ = recipe.calibrate_wl(rss, catalog, [3, 3], make_tracemap(), [30])
+    _, refined = recipe.calibrate_wl(rss, catalog, [3, 3], make_tracemap(), [30])
     assert refined.contents == []
     assert refined.error_fitting == VALID
 
@@ -182,7 +177,7 @@ def test_calibrate_wl_refined_enough_lines(thar, recipe, monkeypatch):
         return poly_initial, {"npoints": 5, "robust_std": 0.1}
 
     monkeypatch.setattr(arcmod, "refine_arccalibration", refine_arccalibration)
-    _, refined, _ = recipe.calibrate_wl(rss, catalog, [3, 3], make_tracemap(), [30])
+    _, refined = recipe.calibrate_wl(rss, catalog, [3, 3], make_tracemap(), [30])
     assert [fiber.fibid for fiber in refined.contents] == VALID
     assert refined.error_fitting == []
     assert all(fiber.solution.npoints_eff == 5 for fiber in refined.contents)
@@ -191,7 +186,7 @@ def test_calibrate_wl_refined_enough_lines(thar, recipe, monkeypatch):
 def test_calibrate_wl_old_format(thne, recipe):
     """The catalog of two columns has no flags, there is no refinement"""
     catalog, rss = thne
-    initial, refined, _ = recipe.calibrate_wl(rss, catalog[:, [0, 2]], [3], make_tracemap(), [0])
+    initial, refined = recipe.calibrate_wl(rss, catalog[:, [0, 2]], [3], make_tracemap(), [0])
     assert refined is None
     assert all(wl_error(sol.solution, sol.fibid) < 1e-3 for sol in initial.contents)
 
@@ -199,7 +194,7 @@ def test_calibrate_wl_old_format(thne, recipe):
 def test_calibrate_wl_refined(thar, recipe):
     """The lines with flag 0 are used to refine the calibration"""
     catalog, rss = thar
-    initial, refined, _ = recipe.calibrate_wl(rss, catalog, [3, 3], make_tracemap(), [30])
+    initial, refined = recipe.calibrate_wl(rss, catalog, [3, 3], make_tracemap(), [30])
     assert [sol.fibid for sol in initial.contents] == VALID
     assert [sol.fibid for sol in refined.contents] == VALID
     assert len(refined.missing_fibers) == 623 - len(VALID)
@@ -216,7 +211,7 @@ def test_calibrate_wl_untraced_fibers(thar, recipe):
     catalog, rss = thar
     tracemap = make_tracemap()
     tracemap.contents = [trace for trace in tracemap.contents if trace.fibid in VALID]
-    initial, refined, _ = recipe.calibrate_wl(rss, catalog, [3, 3], tracemap, [30])
+    initial, refined = recipe.calibrate_wl(rss, catalog, [3, 3], tracemap, [30])
     for wlcalib in [initial, refined]:
         assert [sol.fibid for sol in wlcalib.contents] == VALID
         assert sorted(wlcalib.missing_fibers) == [fibid for fibid in range(1, 624) if fibid not in VALID]
@@ -306,7 +301,7 @@ def test_calibrate_wl_interpolated(thar, recipe, monkeypatch, tmp_path):
     monkeypatch.setattr(recipe, "model_coeff_vs_fiber", model)
     monkeypatch.chdir(tmp_path)
     recipe.intermediate_results = True
-    initial, refined, _ = recipe.calibrate_wl(rss, catalog, [3, 3], make_tracemap(), [30])
+    initial, refined = recipe.calibrate_wl(rss, catalog, [3, 3], make_tracemap(), [30])
     flags = {sol.fibid: sol.flags for sol in refined.contents}
     assert flags[marked] == ["interpolated"]
     assert all(flag == [] for fibid, flag in flags.items() if fibid != marked)
@@ -314,42 +309,6 @@ def test_calibrate_wl_interpolated(thar, recipe, monkeypatch, tmp_path):
     assert marked not in refined.invalid_fibers()
     assert (tmp_path / "wavecal_iter1.pdf").exists()
     assert (tmp_path / "wavecal_iter2.pdf").exists()
-
-
-@pytest.mark.slow
-def test_generate_fwhm_image():
-    """The FWHM of the nearest line in the detector, of the fibers multiple of 10 (#367)"""
-    solutions = []
-    # channels of the lines in the RSS, that is flipped
-    for fibid, (xpos, ypos, fwhm) in [
-        (10, (100.0, 2000.0, 3.0)),
-        (11, (3000.0, 2000.0, 9.0)),
-        (20, (4000.0, 2000.0, 4.0)),
-    ]:
-        sol = SolutionArcCalibration([], [6000.0, 0.3], 0.0, CrLinear(0, 0, 0, 0, 0))
-        sol.features = [types.SimpleNamespace(xpos=xpos, ypos=ypos, fwhm=fwhm)]
-        solutions.append(FiberSolutionArcCalibration(fibid, sol))
-    image = ArcCalibrationRecipe().generate_fwhm_image(solutions)
-    assert image.shape == (4112, 4096)
-    assert image.dtype == numpy.float32
-    # the line of channel 100 is in the column 3996 of the detector
-    assert image[2000, 3996] == 3.0
-    assert image[2000, 96] == 4.0
-    assert set(numpy.unique(image)) == {3.0, 4.0}
-
-
-def test_generate_fwhm_image_shape():
-    """The image has the shape of the detector given"""
-    sol = SolutionArcCalibration([], [6000.0, 0.3], 0.0, CrLinear(0, 0, 0, 0, 0))
-    sol.features = [
-        types.SimpleNamespace(xpos=10.0, ypos=20.0, fwhm=3.0),
-        types.SimpleNamespace(xpos=190.0, ypos=20.0, fwhm=4.0),
-    ]
-    image = ArcCalibrationRecipe().generate_fwhm_image([FiberSolutionArcCalibration(10, sol)], naxis1=200, naxis2=50)
-    assert image.shape == (50, 200)
-    # channel 10 is the column 190 of the detector
-    assert image[20, 190] == 3.0
-    assert image[20, 10] == 4.0
 
 
 class Extractor(Node):
@@ -410,6 +369,19 @@ def test_arc_run(run_arc, recipe):
     assert numpy.allclose(rss[VALID[0] - 1], Extractor.rss[VALID[0] - 1])
 
 
+def test_arc_run_fwhm_image(run_arc, recipe):
+    """fwhm_image has the FWHM of the lines in the pixels of the reduced image, the model and the lines"""
+    result = run_arc(recipe)
+    fwhm_image = result.fwhm_image.open()
+    # the reduced image of run_arc is 10 x 10
+    assert fwhm_image[0].data.shape == (10, 10)
+    assert fwhm_image[0].header["FWMEDIAN"] == pytest.approx(1.5 * 2.3548, rel=0.02)
+    lines = fwhm_image["LINES"].data
+    # one of every three fibers
+    assert set(lines["fiber"]) == set(VALID[::3])
+    assert numpy.allclose(fwhm_image[0].data, 1.5 * 2.3548, rtol=0.03)
+
+
 def test_arc_run_unknown_vph(run_arc, recipe):
     """Without refinement, the result is the initial calibration"""
     result = run_arc(recipe, vph="XX-X", polynomial_degree=[3])
@@ -423,7 +395,6 @@ def test_arc_run_intermediate(run_arc, tmp_path, monkeypatch):
     """The plots of the calibration are saved"""
     monkeypatch.chdir(tmp_path)
     recipe = ArcCalibrationRecipe(intermediate_results=True)
-    monkeypatch.setattr(recipe, "generate_fwhm_image", lambda solutions, **kwds: numpy.zeros((2, 2)))
     before = plt.get_fignums()
     run_arc(recipe, store_pdf_with_refined_fits=1)
     names = {path.name for path in tmp_path.iterdir()}

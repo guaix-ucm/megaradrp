@@ -13,7 +13,6 @@ from copy import deepcopy
 import errno
 import os
 
-from astropy.io import fits
 import numpy
 
 from numina.core import Result, Parameter, DataFrameType
@@ -38,6 +37,7 @@ from megaradrp.processing.aperture import ApertureExtractor
 from megaradrp.processing.arcqc import check_qc_wlcalib, flag_solutions
 from megaradrp.processing.fiberflat import Splitter, FlipLR
 from megaradrp.processing.halo import WINGS_VPH, measure_halo, measure_halo_profile, wavelengths_of_columns
+from megaradrp.processing.linewidth import fit_width_model, measure_line_widths, width_hdulist, width_image
 from megaradrp.core.recipe import MegaraBaseRecipe
 from megaradrp.products import WavelengthCalibration
 from megaradrp.products.wavecalibration import INTERPOLATED_FLAG, FiberSolutionArcCalibration
@@ -104,8 +104,8 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
     *Arc Calibration* mode and returns the information required
     to perform wavelength calibration and resampling in other recipes,
     in the form of a WavelengthCalibration object. The recipe also returns
-    a 2D map of the FWHM of the arc lines used for the calibration,
-    the result images up to dark correction, and the result of the processing
+    an image of the FWHM of the arc lines over the detector, the result
+    images up to dark correction, and the result of the processing
     up to aperture extraction.
 
 
@@ -145,6 +145,13 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
     features is fitted to a polynomial
     of degree `polynomial_degree`. The coefficients of the polynomial are
     stored in the final `master_wlcalib` object for each fiber.
+
+    The FWHM of the bright, isolated and not saturated lines is measured
+    with a Gaussian fit in one of every three fibers, and a smooth model
+    of the FWHM over the detector is fitted to them. `fwhm_image` has the
+    model evaluated in each pixel of the detector, with the model in its
+    header and the lines measured in its extension LINES; see
+    :mod:`megaradrp.processing.linewidth`.
 
     """
 
@@ -234,7 +241,7 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
         self.logger.info("extract fibers, %i", len(rinput.master_apertures.contents))
 
         # WL calibration goes here
-        initial_data_wlcalib, data_wlcalib, fwhm_image = self.calibrate_wl(
+        initial_data_wlcalib, data_wlcalib = self.calibrate_wl(
             reduced_rss[0].data,
             rinput.lines_catalog,
             rinput.polynomial_degree,
@@ -257,6 +264,9 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
         if data_wlcalib is None:
             flag_solutions(initial_data_wlcalib, naxis1, refined=False)
             self.store_halo(reduced_rss[0].data, initial_data_wlcalib, rinput.master_apertures)
+            fwhm_image = self.line_width_image(
+                reduced_rss[0].data, reduced2d[0].data, rinput.master_apertures, initial_data_wlcalib
+            )
             return self.create_result(
                 reduced_image=reduced2d,
                 reduced_rss=reduced_rss,
@@ -269,6 +279,9 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
             data_wlcalib.meta_info = deepcopy(initial_data_wlcalib.meta_info)
             flag_solutions(data_wlcalib, naxis1, refined=True)
             self.store_halo(reduced_rss[0].data, data_wlcalib, rinput.master_apertures)
+            fwhm_image = self.line_width_image(
+                reduced_rss[0].data, reduced2d[0].data, rinput.master_apertures, data_wlcalib
+            )
             return self.create_result(
                 reduced_image=reduced2d, reduced_rss=reduced_rss, master_wlcalib=data_wlcalib, fwhm_image=fwhm_image
             )
@@ -317,6 +330,28 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                 len(rows),
             )
 
+    def line_width_image(self, rss, image, apertures, wlcalib):
+        """Image of the FWHM of the lines over the detector (the result `fwhm_image`)
+
+        The FWHM of the bright isolated lines is measured in `rss` (flipped,
+        not resampled), rejecting those saturated in `image`, the reduced
+        image; a smooth model is fitted and evaluated in the pixels of
+        `image`. See :mod:`megaradrp.processing.linewidth`.
+        """
+        lines = measure_line_widths(rss, apertures, wlcalib, image=image)
+        model = fit_width_model(lines, rss.shape[1], wlcalib.total_fibers or apertures.total_fibers)
+        if model is None:
+            self.logger.warning("no isolated unsaturated lines to measure their FWHM, fwhm_image is NaN")
+        else:
+            self.logger.info(
+                "FWHM of %d isolated unsaturated lines: median %.3f px, model of degree %s with rms %.3f px",
+                len(lines),
+                numpy.median(lines["fwhm"][model["used"]]),
+                model["degree"],
+                model["rms"],
+            )
+        return width_hdulist(width_image(model, apertures, image.shape), lines, model)
+
     def calc_fwhm_of_line(self, row, peak_int, lwidth=20):
         """Peak and FWHM of the line in the pixel `peak_int` of the spectrum `row`
 
@@ -341,8 +376,8 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
     ):
         """Wavelength calibration of the fibers of the RSS of an arc
 
-        Returns the initial calibration, the refined calibration (None
-        if the catalog has no lines with flag 0) and the image of the FWHM.
+        Returns the initial calibration and the refined calibration (None
+        if the catalog has no lines with flag 0).
         """
         if len(poldeg) == 1:
             poldeg_initial = poldeg[0]
@@ -538,11 +573,6 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                 pdf.savefig(plot_vs_fiber(plot_tracenumber, dumplot, f"coef[{ideg}]", interpolated, LABEL_REJECTED))
             pdf.close()
 
-        self.logger.info("Generating fwhm_image...")
-        image = self.generate_fwhm_image(initial_data_wlcalib.contents, naxis1=naxis1)
-        fwhm_image = fits.PrimaryHDU(image)
-        fwhm_hdulist = fits.HDUList([fwhm_image])
-
         if refine_wv_calibration:
             # recompute data_wlcalib from scratch
             missing_fib = 0
@@ -692,46 +722,7 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
 
         self.logger.info("End arc calibration")
 
-        return initial_data_wlcalib, data_wlcalib, fwhm_hdulist
-
-    def generate_fwhm_image(self, solutions, naxis1=4096, naxis2=4112):
-        """Image of the FWHM of the lines, in the pixels of the detector
-
-        Each pixel has the FWHM of the nearest line. The lines are those
-        of the fibers multiple of 10, their columns in the detector are
-        naxis1 - xpos (the RSS is flipped). The image has the shape of
-        the detector, (naxis2, naxis1).
-        """
-        from scipy.spatial import cKDTree
-
-        # Each 10 fibers. Comment this to iterate over all fibers instead.
-        ##################################################################
-        aux = []
-        for value in solutions:
-            if value.fibid % 10 == 0:
-                aux.append(value)
-
-        ##################################################################
-
-        final = []
-        for fibercalib in aux:
-            for feature in fibercalib.solution.features:
-                final.append([naxis1 - feature.xpos, feature.ypos, feature.fwhm])
-        final = numpy.asarray(final)
-
-        voronoi_points = numpy.array(final[:, [0, 1]])
-
-        # Cartesian product of X, Y
-        x = numpy.arange(naxis1)
-        y = numpy.arange(naxis2)
-        test_points = numpy.transpose([numpy.tile(x, len(y)), numpy.repeat(y, len(x))])
-
-        voronoi_kdtree = cKDTree(voronoi_points)
-
-        test_point_dist, test_point_regions = voronoi_kdtree.query(test_points, k=1)
-        # the FWHM of the nearest line
-        final_image = final[test_point_regions.reshape((naxis2, naxis1)), 2].astype("float32")
-        return final_image
+        return initial_data_wlcalib, data_wlcalib
 
     def model_coeff_vs_fiber(self, data_wlcalib, poldeg, times_sigma_reject=5, return_rejected=False):
         """Model polynomial coefficients vs. fiber number.
