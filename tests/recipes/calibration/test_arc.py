@@ -160,13 +160,6 @@ def test_calc_fwhm_of_line_border(recipe):
     assert fwhm == pytest.approx(1.5 * 2.3548, abs=0.15)
 
 
-def test_calibrate_wl_threshold_deprecated(thne, recipe):
-    """threshold and min_distance are not used"""
-    catalog, rss = thne
-    with pytest.warns(DeprecationWarning, match="threshold and min_distance"):
-        recipe.calibrate_wl(rss, catalog, [3], make_tracemap([10]), [0], threshold=0.0, min_distance=10)
-
-
 @pytest.mark.parametrize("npoints", [3, 4])
 def test_calibrate_wl_refined_few_lines(thar, recipe, monkeypatch, npoints):
     """A refined solution fitted with no more lines than coefficients is an error (#367)"""

@@ -12,7 +12,6 @@
 from copy import deepcopy
 import errno
 import os
-import warnings
 
 from astropy.io import fits
 import numpy
@@ -337,8 +336,6 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
         poldeg,
         tracemap,
         nlines,
-        threshold=None,
-        min_distance=None,
         debugplot=0,
         store_pdf_with_refined_fits=0,
     ):
@@ -346,16 +343,7 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
 
         Returns the initial calibration, the refined calibration (None
         if the catalog has no lines with flag 0) and the image of the FWHM.
-        `threshold` and `min_distance` are not used, and are deprecated.
         """
-        if threshold is not None or min_distance is not None:
-            warnings.warn(
-                "the arguments threshold and min_distance of calibrate_wl are not used, "
-                "they are deprecated and will be removed",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-
         if len(poldeg) == 1:
             poldeg_initial = poldeg[0]
             poldeg_refined = poldeg[0]
