@@ -41,6 +41,27 @@ def test_constant_offset(c0):
     assert all(band["c0"] == pytest.approx(c0, abs=0.05) for band in result.bands)
 
 
+@pytest.mark.parametrize("c0", [10.3, -10.3])
+def test_offset_outside_search(c0):
+    """An offset outside the initial search: its alias one fiber closer is a minimum near the edge, so the search
+    is extended"""
+    tracemap = make_tracemap()
+    result = measure_extraction_offset(make_image(tracemap, c0), tracemap, fit_slope=False, **OPTS)
+    assert result.reliable, result.message
+    assert result.coef[0] == pytest.approx(c0, abs=0.03)
+    assert result.grid[0] < -8.0 if c0 < 0 else result.grid[-1] > 8.0
+
+
+def test_offset_outside_search_limit():
+    """The search cannot be extended: the alias is not reliable"""
+    tracemap = make_tracemap()
+    opts = dict(OPTS, search_limit=OPTS["search"])
+    result = measure_extraction_offset(make_image(tracemap, 10.3), tracemap, fit_slope=False, **opts)
+    assert result.coef[0] == pytest.approx(10.3 - 6.0, abs=0.5)
+    assert not result.reliable
+    assert "less than one fiber from the limit of the search" in result.message
+
+
 def test_linear_offset():
     tracemap = make_tracemap()
     c0, c1 = 1.0, 0.003

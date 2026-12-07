@@ -32,6 +32,12 @@ fiber away, measures the reliability of the result. With the light in a few
 fibers (a point source without sky) the gaps and the ends have no signal: the
 offsets one fiber apart are indistinguishable whatever the contrast says, so a
 reliable result needs a minimum effective number of illuminated fibers.
+
+When the real offset is outside the search, its alias one fiber closer is a
+minimum inside the search, less than one fiber from its edge, with a high
+contrast. The search is therefore extended, one fiber at a time, while its
+minimum is less than one fiber from an edge, up to a limit. A minimum that close
+to the limit is not reliable.
 """
 
 import dataclasses
@@ -127,7 +133,9 @@ def _background_basis(rows, spacing):
 class _Band:
     """Profile of a band of columns and its model"""
 
-    def __init__(self, data, x0, x1, traces, ref_column, global_offset, base_sigma, ron, bg_spacing, mask=None):
+    def __init__(
+        self, data, x0, x1, traces, ref_column, global_offset, base_sigma, ron, bg_spacing, mask=None, margin=20
+    ):
         self.x0, self.x1 = x0, x1
         block = numpy.asarray(data[:, x0:x1], dtype=float)
         if mask is not None:
@@ -146,8 +154,8 @@ class _Band:
         self.base_sigma = numpy.sqrt(numpy.asarray(base_sigma, dtype=float) ** 2 + spread**2)
         self.halfwidth = int(math.ceil(6 * self.base_sigma.max())) + 10
         ny = data.shape[0]
-        lo = max(0, int(math.floor(self.mu0.min())) - 20)
-        hi = min(ny, int(math.ceil(self.mu0.max())) + 21)
+        lo = max(0, int(math.floor(self.mu0.min())) - margin)
+        hi = min(ny, int(math.ceil(self.mu0.max())) + margin + 1)
         self.rows = numpy.arange(lo, hi)
         good = numpy.isfinite(profile[lo:hi]) & (ncols[lo:hi] > 0)
         self.profile = numpy.where(good, profile[lo:hi], 0.0)
@@ -235,6 +243,7 @@ def measure_extraction_offset(
     nbands=16,
     band_width=64,
     search=(-8.0, 8.0),
+    search_limit=(-24.0, 24.0),
     step=0.25,
     ron=3.4,
     mask=None,
@@ -258,7 +267,10 @@ def measure_extraction_offset(
     band_width : int
         Columns of each band
     search : tuple of float
-        Range of the global search of c0, in pixels
+        Initial range of the global search of c0, in pixels
+    search_limit : tuple of float
+        Maximum range of the global search of c0: the search is extended up to
+        it while its minimum is less than one fiber from an edge
     step : float
         Step of the global search, in pixels
     ron : float
@@ -292,13 +304,27 @@ def measure_extraction_offset(
     start = numpy.percentile([max(t.start, 0) for t in traces], 90)
     stop = numpy.percentile([min(t.stop, ncols - 1) for t in traces], 10)
     centres = numpy.linspace(start + band_width, stop - band_width, nbands)
+    # rows of the profiles: the traces moved to the limits of the search, and the wings of the profiles
+    margin = int(math.ceil(max(numpy.abs(search_limit).max(), numpy.abs(search).max()))) + 12
     bands = []
     for c in centres:
         x0 = int(round(c - band_width / 2))
         x1 = x0 + band_width
         base = _base_sigma(traces, numpy.linspace(x0, x1 - 1, 3))
         bands.append(
-            _Band(data, x0, x1, traces, trace_repr.ref_column, trace_repr.global_offset, base, ron, bg_spacing, mask)
+            _Band(
+                data,
+                x0,
+                x1,
+                traces,
+                trace_repr.ref_column,
+                trace_repr.global_offset,
+                base,
+                ron,
+                bg_spacing,
+                mask,
+                margin=margin,
+            )
         )
     y_ref = bands[0].y_ref
     y_mid = 0.5 * (y_ref.min() + y_ref.max())
@@ -309,21 +335,41 @@ def measure_extraction_offset(
         selected = bands if which is None else [bands[which]]
         return sum(band.fit(offsets, scale)[0] for band in selected)
 
-    grid = numpy.arange(search[0], search[1] + 0.5 * step, step)
-
-    def scan(scale):
+    def scan(grid, scale):
         return numpy.array([total(c0, 0.0, scale) for c0 in grid])
+
+    def extend(grid, curve, scale):
+        # the alias one fiber closer than an offset outside the search is a minimum inside it, near the edge
+        nstep = int(math.ceil(pitch / step))
+        while True:
+            ibest = int(numpy.argmin(curve))
+            low, high = [], []
+            if grid[ibest] - grid[0] < pitch:
+                low = grid[0] - step * numpy.arange(nstep, 0, -1)
+                low = low[low >= search_limit[0] - 1e-9]
+            if grid[-1] - grid[ibest] < pitch:
+                high = grid[-1] + step * numpy.arange(1, nstep + 1)
+                high = high[high <= search_limit[1] + 1e-9]
+            if len(low) == 0 and len(high) == 0:
+                return grid, curve
+            grid = numpy.concatenate([low, grid, high])
+            curve = numpy.concatenate([scan(low, scale), curve, scan(high, scale)])
+
+    # the distance between fibers in the reference column
+    gaps = numpy.diff(numpy.sort(y_ref))
+    pitch = float(numpy.median(gaps[gaps < 3 * numpy.median(gaps)]))
 
     # width of the profiles: a scale of the ModelMap widths, or the width of a TraceMap in pixels
     scale = 1.0 if is_model else 1.5
-    curve = scan(scale)
+    grid = numpy.arange(search[0], search[1] + 0.5 * step, step)
+    grid, curve = extend(grid, scan(grid, scale), scale)
     c0 = grid[int(numpy.argmin(curve))]
     scales = numpy.arange(0.7, 1.61, 0.1) if is_model else numpy.arange(0.8, 3.01, 0.2)
     chi_scales = [total(c0, 0.0, s) for s in scales]
     best_scale = float(scales[int(numpy.argmin(chi_scales))])
     if abs(best_scale - scale) > 1e-6:
         scale = best_scale
-        curve = scan(scale)
+        grid, curve = extend(grid, scan(grid, scale), scale)
     ibest = int(numpy.argmin(curve))
     c0 = grid[ibest]
 
@@ -395,8 +441,6 @@ def measure_extraction_offset(
         err1 = math.sqrt(2 * reduced / curv1) if curv1 > 0 else math.inf
 
     # alias contrast: the best value of the search more than half a fiber away from its minimum
-    gaps = numpy.diff(numpy.sort(y_ref))
-    pitch = float(numpy.median(gaps[gaps < 3 * numpy.median(gaps)]))
     far = numpy.abs(grid - grid[ibest]) >= 0.5 * pitch
     if far.any():
         ialias = numpy.flatnonzero(far)[int(numpy.argmin(curve[far]))]
@@ -428,6 +472,9 @@ def measure_extraction_offset(
     messages = []
     if ibest in (0, len(grid) - 1):
         messages.append("the minimum is at the edge of the search")
+    elif min(grid[ibest] - grid[0], grid[-1] - grid[ibest]) < pitch:
+        # at the limit of the search: the minimum may be the alias of an offset outside it
+        messages.append("the minimum is less than one fiber from the limit of the search")
     if nsignal < min_signal:
         messages.append(f"only {nsignal} fibers with signal")
     if nilluminated < min_illuminated:

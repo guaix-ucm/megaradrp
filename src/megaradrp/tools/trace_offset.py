@@ -54,7 +54,21 @@ def main(args=None):
     parser.add_argument("--nbands", type=int, default=16, help="number of bands of columns (default: 16)")
     parser.add_argument("--band-width", type=int, default=64, help="columns of each band (default: 64)")
     parser.add_argument(
-        "--search", type=float, nargs=2, default=(-8.0, 8.0), metavar=("MIN", "MAX"), help="range of the search of c0"
+        "--search",
+        type=float,
+        nargs=2,
+        default=(-8.0, 8.0),
+        metavar=("MIN", "MAX"),
+        help="initial range of the search of c0 (default: -8 8)",
+    )
+    parser.add_argument(
+        "--search-limit",
+        type=float,
+        nargs=2,
+        default=(-24.0, 24.0),
+        metavar=("MIN", "MAX"),
+        help="maximum range of the search of c0, extended while its minimum is less than one fiber from an edge "
+        "(default: -24 24)",
     )
     parser.add_argument("--step", type=float, default=0.25, help="step of the search of c0 (default: 0.25)")
     parser.add_argument("--ron", type=float, help="readout noise in electrons (default: RDNOISE1 of the image, or 3.4)")
@@ -78,6 +92,7 @@ def main(args=None):
         nbands=args.nbands,
         band_width=args.band_width,
         search=tuple(args.search),
+        search_limit=tuple(args.search_limit),
         step=args.step,
         ron=ron,
         fit_slope=not args.no_slope,
