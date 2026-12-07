@@ -317,9 +317,11 @@ class Extractor(Node):
     """The extraction returns the RSS of the arc, before the flip"""
 
     rss = None
+    offset = None
 
     def __init__(self, tracemap, datamodel, offset):
         super().__init__()
+        Extractor.offset = offset
 
     def run(self, img):
         return fits.HDUList([fits.PrimaryHDU(self.rss[:, ::-1].astype("float32"), header=img[0].header)])
@@ -485,6 +487,28 @@ def test_wlcalib_line_width_state():
     del state["line_width"]
     new.__setstate__(state)
     assert new.line_width == {}
+
+
+def test_arc_run_extraction_offset(run_arc, recipe):
+    """The offset given is used in the extraction"""
+    run_arc(recipe, extraction_offset=[0.5, 1e-4])
+    assert Extractor.offset == [0.5, 1e-4]
+
+
+def test_arc_run_extraction_offset_auto(run_arc, recipe, monkeypatch):
+    """With "auto", the offset measured in the images is used, and recorded in the HISTORY of the RSS"""
+    calls = []
+
+    def resolve(rinput, trace_repr, flow=None):
+        calls.append((rinput.extraction_offset, trace_repr))
+        return [1.25, 0.0], ["extraction_offset measured: 1.25"]
+
+    monkeypatch.setattr(recipe, "resolve_extraction_offset", resolve)
+    result = run_arc(recipe, extraction_offset="auto")
+    assert calls[0][0] == "auto"
+    assert len(calls[0][1].contents) == 623
+    assert Extractor.offset == [1.25, 0.0]
+    assert "extraction_offset measured: 1.25" in str(result.reduced_rss.open()[0].header["HISTORY"])
 
 
 def test_arc_run_unknown_vph(run_arc, recipe):

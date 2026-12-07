@@ -142,7 +142,9 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
     The apertures in the 2D image are extracted, using the information in
     `master_traces`. the result of the extraction is saved as an intermediate
     result named 'reduced_rss.fits'. This RSS is also returned in the field
-    `reduced_rss` of the recipe result.
+    `reduced_rss` of the recipe result. With `extraction_offset` "auto", the
+    offset of the traces is measured in each arc image (the lines illuminate
+    all the fibers), which allows using the traces of another night.
 
     For each fiber in the reduced RSS, the peaks are detected and sorted
     by peak flux. `nlines` is used to select the brightest peaks. If it is a
@@ -178,7 +180,7 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
     master_dark = reqs.MasterDarkRequirement()
     master_bpm = reqs.MasterBPMRequirement()
     master_apertures = reqs.MasterAperturesRequirement()
-    extraction_offset = Parameter([0.0], "Offset traces for extraction", accept_scalar=True)
+    extraction_offset = reqs.ExtractionOffsetParameter()
     lines_catalog = reqs.LinesCatalogRequirement()
     polynomial_degree = Parameter(
         5, "Polynomial degree of arc calibration", as_list=True, nelem="+", validator=range_validator(minval=1)
@@ -241,13 +243,16 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
 
         self.save_intermediate_img(img, "reduced_image.fits")
 
+        offset, history = self.resolve_extraction_offset(rinput, rinput.master_apertures, flow=flow1)
         splitter1 = Splitter()
-        calibrator_aper = ApertureExtractor(rinput.master_apertures, self.datamodel, offset=rinput.extraction_offset)
+        calibrator_aper = ApertureExtractor(rinput.master_apertures, self.datamodel, offset=offset)
         flipcor = FlipLR()
 
         flow2 = SerialFlow([splitter1, calibrator_aper, flipcor])
 
         reduced_rss = flow2(img)
+        for line in history:
+            reduced_rss[0].header.add_history(line)
         self.save_intermediate_img(reduced_rss, "reduced_rss.fits")
 
         reduced2d = splitter1.out
