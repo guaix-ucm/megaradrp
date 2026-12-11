@@ -5,7 +5,14 @@ import pytest
 
 from megaradrp.processing.modeldesc.base import ModelDescription
 from megaradrp.processing.modeldesc.gaussboxtail import GaussBoxTail, GaussBoxTailModelDescription
-from megaradrp.processing.tailgaps import MAX_BACKGROUND, gap_background, gap_fibers, measure_tail_table, tail_table
+from megaradrp.processing.tailgaps import (
+    MAX_BACKGROUND,
+    TAIL_LEN,
+    gap_background,
+    gap_fibers,
+    measure_tail_table,
+    tail_table,
+)
 from megaradrp.products.tracemap import GeometricTrace, TraceMap
 
 NBOX, PER_BOX = 6, 8
@@ -14,8 +21,8 @@ PITCH, GAP = 5.83, 6.0
 NX = 600
 BANDS = (150, 450)
 SLOPE = 0.002
-# tail in the lower and upper thirds of the slit, none in the centre
-LOW_TAIL, HIGH_TAIL = (0.25, 5.0), (0.2, -4.0)
+# tail in the lower and upper thirds of the slit, none in the centre, with the length of tailgaps
+LOW_TAIL, HIGH_TAIL = (0.25, TAIL_LEN), (0.2, -TAIL_LEN)
 
 
 def _tail(fibid):
@@ -74,10 +81,10 @@ def test_measure_tail_table(slit):
     assert table["columns"] == list(BANDS)
     frac, length = np.array(table["tail_frac"]), np.array(table["tail_len"])
     assert np.allclose(frac[[1, 2]], 0) and np.allclose(length[[1, 2]], 0)
-    assert np.allclose(frac[0], LOW_TAIL[0], atol=0.05)
-    assert np.allclose(length[0], LOW_TAIL[1], atol=1.0)
-    assert np.allclose(frac[3:], HIGH_TAIL[0], atol=0.05)
-    assert np.allclose(length[3:], HIGH_TAIL[1], atol=1.0)
+    assert np.allclose(frac[0], LOW_TAIL[0], atol=0.03)
+    assert np.all(length[0] == TAIL_LEN)
+    assert np.allclose(frac[3:], HIGH_TAIL[0], atol=0.03)
+    assert np.all(length[3:] == -TAIL_LEN)
     assert np.all(np.array(table["shift"]) == 0)
     # the background of the image (10 ADU) relative to the peaks of the fibers
     assert all(0 < m["background"] < 0.02 for m in measures)
@@ -89,24 +96,22 @@ def _measure(fibid, band, below, above, shift=0.0):
 
 
 def test_tail_table_selection():
+    low, high = TAIL_LEN, -TAIL_LEN
     measures = [
         # lower third: the tail of the fiber below the gap, towards it
-        _measure(10, 100, (1.2, 0.3, 4.0), (1.2, 0.0, 0.0)),
-        _measure(10, 300, (1.2, 0.1, 3.5), (1.2, 0.0, 0.0)),
-        _measure(30, 100, (1.2, 0.2, 5.0), (1.2, 0.0, 0.0)),
-        # not used: a tail away from the gap, a centre far from the trace, a fraction at the bound and a
-        # short tail; the knot is left out
-        _measure(20, 100, (1.2, 0.3, -4.0), (1.2, 0.0, 0.0)),
-        _measure(20, 300, (1.2, 0.3, 4.0), (1.2, 0.0, 0.0), shift=0.2),
-        _measure(20, 300, (1.2, 0.65, 4.0), (1.2, 0.0, 0.0)),
-        _measure(20, 300, (1.2, 0.3, 2.0), (1.2, 0.0, 0.0)),
+        _measure(10, 100, (1.2, 0.3, low), (1.2, 0.1, low)),
+        _measure(10, 300, (1.2, 0.1, low), (1.2, 0.1, low)),
+        _measure(30, 100, (1.2, 0.2, low), (1.2, 0.1, low)),
+        # not used: a centre far from the trace and a fraction at the bound; the knot is left out
+        _measure(20, 300, (1.2, 0.3, low), (1.2, 0.1, low), shift=0.2),
+        _measure(20, 300, (1.2, 0.65, low), (1.2, 0.1, low)),
         # the centre is not measured
-        _measure(50, 100, (1.2, 0.3, 4.0), (1.2, 0.3, -4.0)),
+        _measure(50, 100, (1.2, 0.3, low), (1.2, 0.3, high)),
         # upper third: the knot is the fiber above the gap
-        _measure(80, 100, (1.2, 0.0, 0.0), (1.2, 0.25, -3.5), shift=0.1),
-        _measure(80, 500, (1.2, 0.0, 0.0), (1.2, 0.3, -5.0), shift=0.1),
-        _measure(90, 300, (1.2, 0.0, 0.0), (1.2, 0.2, -4.0), shift=0.12),
-        _measure(90, 100, (1.2, 0.0, 0.0), (1.2, 0.1, -1.0), shift=0.1),
+        _measure(80, 100, (1.2, 0.1, high), (1.2, 0.25, high), shift=0.1),
+        _measure(80, 500, (1.2, 0.1, high), (1.2, 0.3, high), shift=0.1),
+        _measure(90, 300, (1.2, 0.1, high), (1.2, 0.2, high), shift=0.12),
+        _measure(90, 100, (1.2, 0.1, high), (1.2, 0.7, high), shift=0.1),
     ]
     table = tail_table(measures, 100, use_shift=True)
     assert table["fibers"] == [10, 30, 33, 67, 81, 91]
@@ -121,7 +126,7 @@ def test_tail_table_selection():
         [0.25, 0.2, 0.3],
         [0.25, 0.2, 0.3],
     ]
-    assert table["tail_len"] == [[4, 3.5, 3.5], [5, 3.5, 3.5], [0, 0, 0], [0, 0, 0], [-3.5, -4, -5], [-3.5, -4, -5]]
+    assert table["tail_len"] == [[low] * 3, [low] * 3, [0, 0, 0], [0, 0, 0], [high] * 3, [high] * 3]
     assert table["shift"][4] == [0.1, 0.12, 0.1]
     assert tail_table(measures, 100)["shift"][4] == [0, 0, 0]
 
@@ -177,8 +182,8 @@ def test_auto_tail(slit):
     table = desc.prepare(data, tracemap)
     assert table["fibers"] == [8, 16, 32, 33, 41]
     frac, length, shift = desc.tail_of(4, 150)
-    assert frac == pytest.approx(LOW_TAIL[0], abs=0.05)
-    assert length == pytest.approx(LOW_TAIL[1], abs=1.0)
+    assert frac == pytest.approx(LOW_TAIL[0], abs=0.03)
+    assert length == TAIL_LEN
     assert desc.tail_of(24, 450) == (0.0, 0.0, 0.0)
 
 
