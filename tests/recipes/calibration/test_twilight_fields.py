@@ -16,6 +16,7 @@ def test_fields():
         "extraction_offset",
         "normalize_region",
         "continuum_region",
+        "wavelength_degree",
         "master_wlcalib",
         "master_fiberflat",
         "halo_correction",

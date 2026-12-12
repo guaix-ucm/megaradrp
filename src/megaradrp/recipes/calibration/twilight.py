@@ -119,6 +119,51 @@ def select_normalize_region(data, coverage, zero_order, good, region=(1900, 2100
     return None
 
 
+def degree_check(value):
+    """Check this is a polynomial degree: an integer, 0 or more"""
+    if isinstance(value, bool) or not isinstance(value, (int, numpy.integer)) or value < 0:
+        raise ValidationError("must be an integer, 0 or more")
+    return int(value)
+
+
+def wavelength_shape(data, usable, good, degree, nbins=24):
+    """Smooth variation with wavelength of each fiber, relative to the mean of the `good` fibers
+
+    The spectrum of the twilight is the median, over the `good` fibers, of the
+    `usable` pixels. Each fiber divided by it is reduced to its median in
+    `nbins` equal ranges of the columns usable in at least half of the good
+    fibers, and these medians are fitted with a polynomial of `degree` in the
+    column. Outside the columns fitted the polynomial keeps its value at the
+    nearest end. The result is divided, column by column, by its mean over the
+    good fibers. A fiber with fewer than `degree` + 2 ranges is NaN.
+    """
+    nfib, ncol = data.shape
+    out = numpy.full((nfib, ncol), numpy.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        values = numpy.where(usable, data, numpy.nan)
+        spectrum = numpy.nanmedian(values[good], axis=0)
+        cols = numpy.flatnonzero(numpy.isfinite(spectrum) & (spectrum > 0) & (usable[good].mean(axis=0) >= 0.5))
+        if cols.size < nbins or degree + 2 > nbins:
+            return out
+        ratio = values[:, cols] / spectrum[cols]
+        parts = numpy.array_split(numpy.arange(cols.size), nbins)
+        binned = numpy.stack([numpy.nanmedian(ratio[:, part], axis=1) for part in parts], axis=1)
+    centres = numpy.array([cols[part].mean() for part in parts])
+    lo, hi = centres[0], centres[-1]
+    x = 2 * (centres - lo) / (hi - lo) - 1
+    xall = 2 * (numpy.clip(numpy.arange(ncol), lo, hi) - lo) / (hi - lo) - 1
+    for fib in range(nfib):
+        ok = numpy.isfinite(binned[fib])
+        if ok.sum() >= degree + 2:
+            coef = numpy.polynomial.polynomial.polyfit(x[ok], binned[fib, ok], degree)
+            out[fib] = numpy.polynomial.polynomial.polyval(xall, coef)
+    fitted = good & numpy.isfinite(out).all(axis=1)
+    if fitted.any():
+        out /= out[fitted].mean(axis=0)
+    return out
+
+
 def masked_mean(data, usable, region, good):
     """Mean of each fiber in the columns `region`, leaving out the pixels not `usable`
 
@@ -194,6 +239,15 @@ class TwilightFiberFlatRecipe(MegaraBaseRecipe):
     a constant value per fiber, is returned in the field `master_twilightflat` of
     the recipe result.
 
+    With `wavelength_degree` above 0, each fiber of `master_twilightflat` varies
+    smoothly with wavelength: the twilight RSS is divided by the spectrum of the
+    twilight (the median of the good fibers), each fiber is fitted with a
+    polynomial of that degree in the column, and the result is normalized to a
+    mean of 1 over the good fibers in every column. This corrects the colour
+    difference between the fiber flat and the sky, which a constant per fiber
+    leaves. A fiber that cannot be fitted keeps its constant value, and
+    `continuum_region` is not used.
+
     """
 
     # the initial window of the normalization, in the centre of the spectrum
@@ -212,6 +266,11 @@ class TwilightFiberFlatRecipe(MegaraBaseRecipe):
     )
     continuum_region = Parameter(
         [1900, 1900], "Subtract this region before normalize the flat-field", validator=pixel_2d_check_or_none
+    )
+    wavelength_degree = Parameter(
+        0,
+        "Degree of the polynomial in wavelength of each fiber of the twilight flat; 0 for a constant per fiber",
+        validator=degree_check,
     )
     master_wlcalib = reqs.WavelengthCalibrationRequirement()
     master_fiberflat = reqs.MasterFiberFlatRequirement()
@@ -318,12 +377,32 @@ class TwilightFiberFlatRecipe(MegaraBaseRecipe):
         collapse_good = collapse[mask]
         collapse_norm = collapse / collapse_good.mean()
         normalized = numpy.tile(collapse_norm[:, numpy.newaxis], rss_wl_data.shape[1])
+        degree = rinput.wavelength_degree
+        chromatic = False
+        if degree > 0:
+            if rinput.continuum_region is not None and rinput.continuum_region[1] > rinput.continuum_region[0]:
+                self.logger.warning("continuum_region is not used with wavelength_degree %d", degree)
+            shape = wavelength_shape(rss_wl_data, usable, mask, degree)
+            fitted = numpy.isfinite(shape).all(axis=1)
+            if not fitted[mask].any():
+                self.logger.warning("no fiber fitted in wavelength, the twilight flat is constant per fiber")
+            else:
+                unfitted = numpy.flatnonzero(mask & ~fitted)
+                if unfitted.size > 0:
+                    self.logger.warning(
+                        "good fibers not fitted in wavelength, kept constant: %s", (unfitted + 1).tolist()
+                    )
+                normalized[fitted] = shape[fitted]
+                chromatic = True
+                self.logger.info("twilight flat fitted in wavelength with a polynomial of degree %d", degree)
 
         # the mask of the fiber flat of the reduced RSS does not apply to the constant values of the product
         master_t = fits.HDUList([hdu.copy() for hdu in reduced_rss if hdu.name != FLAT_MASK_EXTNAME])
         master_t[0].data = normalized
         self.set_product_headers(master_t[0].header)
         master_t[0].header["history"] = f"Normalized with the mean of the columns {start}-{end}"
+        if chromatic:
+            master_t[0].header["history"] = f"Each fiber a polynomial of degree {degree} in wavelength"
 
         self.logger.info("twilight fiber flat reduction ended")
         result = self.create_result(reduced_image=reduced_image, reduced_rss=reduced_rss, master_twilightflat=master_t)

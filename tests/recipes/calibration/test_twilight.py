@@ -7,7 +7,13 @@ from numina.exceptions import ValidationError
 from numina.util.node import Node
 
 import megaradrp.recipes.calibration.twilight as twilight
-from megaradrp.recipes.calibration.twilight import TwilightFiberFlatRecipe, pixel_2d_check, pixel_2d_check_or_none
+from megaradrp.recipes.calibration.twilight import (
+    TwilightFiberFlatRecipe,
+    degree_check,
+    pixel_2d_check,
+    pixel_2d_check_or_none,
+    wavelength_shape,
+)
 
 NWL = 300
 
@@ -127,6 +133,7 @@ def make_input(continuum_region=None, missing=(5,)):
         halo_correction=False,
         normalize_region=[100, 200],
         continuum_region=continuum_region,
+        wavelength_degree=0,
     )
 
 
@@ -274,3 +281,64 @@ def test_twilight_recipe_fiber_without_coverage(recipe, twilight_rss):
     assert numpy.allclose(master[0].data[good], (collapse / collapse[good].mean())[good, numpy.newaxis])
     assert numpy.isclose(master[0].data[good, 0].mean(), 1.0)
     assert "columns 160-260" in str(master[0].header["HISTORY"])
+
+
+def test_degree_check():
+    assert degree_check(0) == 0
+    assert degree_check(3) == 3
+    for value in (-1, 1.5, True, "2"):
+        with pytest.raises(ValidationError):
+            degree_check(value)
+
+
+def test_wavelength_shape():
+    """A colour term per fiber over the spectrum of the twilight is recovered, with mean 1 over the good fibers"""
+    x = numpy.linspace(-1, 1, NWL)
+    spectrum = 100.0 * (1.0 + 0.5 * numpy.sin(20 * x))
+    slope = numpy.linspace(-0.1, 0.1, 623)
+    level = numpy.linspace(0.8, 1.2, 623)
+    colour = level[:, numpy.newaxis] * (1.0 + slope[:, numpy.newaxis] * x)
+    data = colour * spectrum
+    usable = numpy.ones(data.shape, dtype=bool)
+    usable[:, :10] = False  # a band without coverage: the polynomial is held at the end fitted
+    good = numpy.ones(623, dtype=bool)
+    good[4] = False
+    data[4] = 0.0
+    shape = wavelength_shape(data, usable, good, 1)
+    expected = colour / colour[good].mean(axis=0)
+    assert numpy.allclose(shape[good][:, 20:-20], expected[good][:, 20:-20], rtol=2e-3)
+    assert numpy.allclose(shape[good].mean(axis=0), 1.0)
+    assert numpy.allclose(shape[:, :10], shape[:, [10]], rtol=1e-2)
+
+
+def test_wavelength_shape_without_columns():
+    """Without enough usable columns nothing is fitted"""
+    data = numpy.ones((623, NWL))
+    usable = numpy.zeros(data.shape, dtype=bool)
+    assert numpy.isnan(wavelength_shape(data, usable, numpy.ones(623, dtype=bool), 2)).all()
+
+
+def test_twilight_recipe_wavelength_degree(recipe, twilight_rss):
+    """With wavelength_degree, each fiber of the master follows its colour; a fiber without data stays constant"""
+    level, rss = twilight_rss
+    x = numpy.linspace(-1, 1, NWL)
+    slope = numpy.linspace(-0.1, 0.1, 623)
+    rss[0].data = level[:, numpy.newaxis] * (1.0 + slope[:, numpy.newaxis] * x) * (2.0 + x**2)
+    # a fiber covered only in the normalization region: too few columns to fit, it keeps its constant value
+    wlmap = numpy.ones(rss[0].data.shape)
+    wlmap[300] = 0.0
+    wlmap[300, 100:112] = 1.0
+    rss[0].data[300, wlmap[300] == 0] = 0.0
+    rss.append(fits.ImageHDU(wlmap, name="WLMAP"))
+    inputs = make_input(continuum_region=[250, 280])
+    inputs.normalize_region = [100, 112]
+    inputs.wavelength_degree = 2
+    master = recipe.run(inputs).master_twilightflat.open()
+    good = numpy.ones(623, dtype=bool)
+    good[[4, 300]] = False
+    colour = level[:, numpy.newaxis] * (1.0 + slope[:, numpy.newaxis] * x)
+    expected = colour / colour[good].mean(axis=0)
+    assert numpy.allclose(master[0].data[good][:, 10:-10], expected[good][:, 10:-10], rtol=2e-3)
+    assert numpy.isfinite(master[0].data[300, 0])
+    assert numpy.allclose(master[0].data[300], master[0].data[300, 0])
+    assert "polynomial of degree 2" in str(master[0].header["HISTORY"])
