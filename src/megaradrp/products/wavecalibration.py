@@ -82,6 +82,16 @@ class WavelengthCalibration(BaseStructuredCalibration):
     "nlines", "ncentre" and "ncorners", the number of lines. It is empty in
     calibrations made before it was measured, and without a reference for
     the VPH and lamp.
+
+    `peak_centroid` holds the offset between the centroid and the peak of the
+    isolated lines of the arc (:mod:`megaradrp.processing.peakcentroid`), in
+    km/s, positive redward: the shift of a line much broader than the line
+    spread function relative to this calibration, which refers the
+    wavelengths to the peak of unresolved lines. "wavelengths" are those of
+    the lines, "fibers" the first and last fiber of each band, and "dc_kms"
+    the median offset per line and band (None without measurements); see
+    :func:`megaradrp.processing.peakcentroid.broad_line_shift`. It is empty
+    in calibrations made before it was measured.
     """
 
     __tags__ = ["insmode", "vph"]
@@ -92,6 +102,7 @@ class WavelengthCalibration(BaseStructuredCalibration):
         self.global_offset = nppol.Polynomial([0.0])
         self.halo = {}
         self.line_width = {}
+        self.peak_centroid = {}
 
     def tag_names(self):
         return ["insmode", "vph"]
@@ -109,6 +120,8 @@ class WavelengthCalibration(BaseStructuredCalibration):
             st["halo"] = dict(self.halo)
         if self.line_width:
             st["line_width"] = dict(self.line_width)
+        if self.peak_centroid:
+            st["peak_centroid"] = dict(self.peak_centroid)
         return st
 
     def __setstate__(self, state):
@@ -117,6 +130,7 @@ class WavelengthCalibration(BaseStructuredCalibration):
         self.global_offset = nppol.Polynomial(state.get("global_offset", [0.0]))
         self.halo = dict(state.get("halo", {}))
         self.line_width = dict(state.get("line_width", {}))
+        self.peak_centroid = dict(state.get("peak_centroid", {}))
 
         self.contents = []
         # Handle dictionary

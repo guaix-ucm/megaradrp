@@ -49,6 +49,7 @@ from megaradrp.processing.linewidth import (
     width_index_header,
     width_reference,
 )
+from megaradrp.processing.peakcentroid import measure_peak_centroid, peak_centroid_ends, peak_centroid_table
 from megaradrp.core.recipe import MegaraBaseRecipe
 from megaradrp.products import WavelengthCalibration
 from megaradrp.products.wavecalibration import INTERPOLATED_FLAG, FiberSolutionArcCalibration
@@ -169,6 +170,14 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
     of `master_wlcalib`, with a warning if the lines are wider (check the
     focus of the spectrograph); the QC does not depend on it.
 
+    The wavelengths of the solution refer to the peak of the arc lines. As
+    the line spread function is asymmetric, a line much broader than it
+    appears shifted by the offset between the centroid and the peak of the
+    lines, which is measured in the isolated bright lines of the arc and
+    stored in the field `peak_centroid` of `master_wlcalib` (km/s per line
+    and band of fibers); see :mod:`megaradrp.processing.peakcentroid`. The
+    solution does not change.
+
     """
 
     # Requirements
@@ -283,6 +292,9 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
         if data_wlcalib is None:
             flag_solutions(initial_data_wlcalib, naxis1, refined=False)
             self.store_halo(reduced_rss[0].data, initial_data_wlcalib, rinput.master_apertures)
+            self.store_peak_centroid(
+                reduced_rss[0].data, reduced2d[0].data, rinput.master_apertures, initial_data_wlcalib
+            )
             fwhm_image = self.line_width_image(
                 reduced_rss[0].data, reduced2d[0].data, rinput.master_apertures, initial_data_wlcalib
             )
@@ -298,6 +310,7 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
             data_wlcalib.meta_info = deepcopy(initial_data_wlcalib.meta_info)
             flag_solutions(data_wlcalib, naxis1, refined=True)
             self.store_halo(reduced_rss[0].data, data_wlcalib, rinput.master_apertures)
+            self.store_peak_centroid(reduced_rss[0].data, reduced2d[0].data, rinput.master_apertures, data_wlcalib)
             fwhm_image = self.line_width_image(
                 reduced_rss[0].data, reduced2d[0].data, rinput.master_apertures, data_wlcalib
             )
@@ -348,6 +361,35 @@ class ArcCalibrationRecipe(MegaraBaseRecipe):
                 max(profile),
                 len(rows),
             )
+
+    def store_peak_centroid(self, rss, image, apertures, wlcalib):
+        """Measure the offset between the centroid and the peak of the lines and store it in `wlcalib`
+
+        The offset is measured in the isolated bright lines of `rss`
+        (flipped, not resampled), rejecting those saturated in `image`, and
+        summarized per line and band of fibers in the field `peak_centroid`;
+        see :mod:`megaradrp.processing.peakcentroid`. It is the shift of a
+        line much broader than the line spread function relative to the
+        wavelength calibration, which refers to the peak of the lines.
+        """
+        nfibers = wlcalib.total_fibers or apertures.total_fibers
+        lines = measure_peak_centroid(rss, wlcalib, apertures=apertures, image=image)
+        table = peak_centroid_table(lines, nfibers)
+        if table is None:
+            self.logger.info("no isolated lines to measure the offset between their centroid and their peak")
+            return
+        wlcalib.peak_centroid = table
+        blue, red = peak_centroid_ends(table)
+        self.logger.info(
+            "offset between the centroid and the peak of %d isolated lines at %d wavelengths: "
+            "%+.1f km/s at %.1f, %+.1f km/s at %.1f (shift of broad lines)",
+            table["nlines"],
+            len(table["wavelengths"]),
+            blue,
+            table["wavelengths"][0],
+            red,
+            table["wavelengths"][-1],
+        )
 
     def line_width_image(self, rss, image, apertures, wlcalib):
         """Image of the FWHM of the lines over the detector (the result `fwhm_image`)

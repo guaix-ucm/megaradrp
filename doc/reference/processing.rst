@@ -18,6 +18,12 @@
 .. automodule:: megaradrp.processing.halo
    :members:
 
+:mod:`megaradrp.processing.peakcentroid` --- Shift of broad lines
+-----------------------------------------------------------------
+
+.. automodule:: megaradrp.processing.peakcentroid
+   :members:
+
 :mod:`megaradrp.processing.cube` --- Data cubes
 -----------------------------------------------
 

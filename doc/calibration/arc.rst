@@ -117,6 +117,96 @@ reference may not apply. The index does not change the QC of the calibration.
 Without the lamp in the tags of the observation, or without a reference for
 the VPH and lamp, the index is not computed.
 
+Wavelength reference and broad lines
+++++++++++++++++++++++++++++++++++++
+
+The wavelengths of the calibration refer to the *peak* of the arc lines: each
+line is located at the vertex of a parabola fitted to the logarithm of the 5
+pixels around its maximum. Unresolved lines measured by their peak, or with a
+Gaussian fit, fall at their wavelength: the arc lines themselves and the sky
+lines (less than 0.6 km/s of error).
+
+The line spread function (LSF) of MEGARA is asymmetric: it has a ramp and a
+long wing towards the centre of the detector, so its centroid is not at its
+peak. The observed profile of a line is its intrinsic profile convolved with
+the LSF; the convolution adds the centroids but does not keep the peak, so a
+line broader than the LSF moves towards the centroid of the LSF, whatever the
+way it is measured. A line much broader than the LSF, or any line measured
+by its centroid (moments, cross-correlation, a fit with a Gaussian LSF),
+appears shifted by the offset between the centroid and the peak of the LSF,
+:math:`\Delta c`; a line of intrinsic width :math:`\sigma` by a fraction
+:math:`g(\sigma)\,\Delta c`, from 0 for an unresolved line to 1 for a very
+broad one. In the public archive (2018-2024) the offset is
+
+* LR-R, LR-I and LR-Z: +10 to +24 km/s at the bluest lines (largest in the
+  centre and the lower end of the slit), decreasing to -4 to -8 km/s at the
+  red end;
+* LR-B and the MR VPHs: +2 to +8 km/s in the blue, -2 to -7 km/s in the red;
+* HR-R and HR-I: within +-2 km/s, down to -6 km/s at the reddest lines of
+  HR-I.
+
+It changes from night to night by 1-3 km/s at the blue end of the LR VPHs
+(mainly with the focus of the spectrograph), and it is stable within a night.
+The fraction :math:`g(\sigma)`, from a model of the LSF fitted to the arc
+lines (approximate, the intrinsic profile being a Gaussian of width
+:math:`\sigma` in pixels of the extracted spectra):
+
+.. list-table::
+   :header-rows: 1
+
+   * - :math:`\sigma`
+     - LR, Gaussian fit
+     - LR, peak (5 px)
+     - HR, Gaussian fit
+     - HR, peak (5 px)
+   * - 0 px
+     - 0
+     - 0
+     - 0
+     - 0
+   * - 1 px
+     - 0.15
+     - 0.05
+     - 0.30
+     - 0.10
+   * - 2 px
+     - 0.47
+     - 0.26
+     - 0.62
+     - 0.38
+   * - 4 px
+     - 0.79
+     - 0.63
+     - 0.87
+     - 0.75
+   * - very broad
+     - 1
+     - 1
+     - 1
+     - 1
+
+One pixel is about 14 km/s in the LR VPHs, 7 km/s in the MR VPHs and 4.5 km/s
+in the HR VPHs; the MR VPHs, not modelled, are expected between LR and HR.
+
+The recipe measures :math:`\Delta c` in the isolated bright lines of each arc,
+without a model of the LSF: the first moment of the line over +-12 pixels,
+with the background at 21-26 pixels, minus the peak of the calibration. The
+median per line and band of fibers (12 bands) is stored in the field
+``peak_centroid`` of ``master_wlcalib``, in km/s, positive redward:
+``wavelengths`` of the lines, ``fibers`` of each band and ``dc_kms``. The
+solution does not change. The isolated lines are few, 2 to 20 per VPH, so
+between them the offset is interpolated linearly, and out of their range the
+value of the first or last line is used;
+:func:`megaradrp.processing.peakcentroid.broad_line_shift` gives the shift in
+wavelength at any wavelength and fiber::
+
+    from megaradrp.processing.peakcentroid import broad_line_shift
+
+    # shift of a very broad line, Angstrom
+    shift = broad_line_shift(master_wlcalib, 6563.0, fiber=312)
+    # a line of intrinsic sigma of 2 pixels, fitted with a Gaussian in LR
+    shift = broad_line_shift(master_wlcalib, 6563.0, fiber=312, fraction=0.47)
+
 Recipe, inputs and results
 ++++++++++++++++++++++++++
 
