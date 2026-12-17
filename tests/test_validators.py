@@ -209,3 +209,84 @@ def test_check_fibers_missing_keyword(keyword):
     checker = ExtChecker(check_as_datatype.validator_image, [])
     with pytest.raises(ValidationError, match=f"HDU 1: keyword {keyword} is missing"):
         checker(create_hdulist(primary_cards(), fibers))
+
+
+def wavecalib_state(**fields):
+    """State of a wavelength calibration as read from master_wlcalib.json"""
+    state = {
+        "instrument": "MEGARA",
+        "uuid": "410f6ea0-c3df-481c-9820-5cf9e0ed3d91",
+        "type": "WavelengthCalibration",
+        "type_fqn": "megaradrp.products.wavecalibration.WavelengthCalibration",
+        "contents": [],
+        "quality_control": "GOOD",
+        "tags": {"insmode": "LCB", "vph": "LR-R"},
+        "meta_info": {},
+        "global_offset": [0.0],
+    }
+    state.update(fields)
+    return state
+
+
+HALO = {"amplitude": 0.066, "nlines": 2, "rows": [257.5, 574.0], "profile": [0.08, 0.079]}
+LINE_WIDTH = {"reference": "LCB HR-I ThAr", "total": 1.05, "nlines": 2505, "centre": None, "ncentre": 4}
+PEAK_CENTROID = {
+    "definition": "centroid - peak of unresolved lines, km/s, + redward",
+    "window": 12,
+    "background": [21, 26],
+    "wavelengths": [6143.06, 6266.5, 6402.25],
+    "fibers": [[1, 312], [313, 623]],
+    "dc_kms": [[14.2, None], [15.6, 8.7], [11.5, 3.0]],
+    "nlines": 1200,
+}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {},
+        {"halo": {}, "line_width": {}, "peak_centroid": {}},
+        {"halo": HALO, "line_width": LINE_WIDTH},
+        {"peak_centroid": PEAK_CENTROID},
+    ],
+)
+def test_check_wavecalib(fields):
+    """Calibrations with and without the optional fields (old calibrations have none)"""
+    checker = check_as_datatype(MegaraDataType.WAVE_CALIB)
+    assert checker(wavecalib_state(**fields))
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("peak_centroid", {**PEAK_CENTROID, "wavelengths": ["6143.06", 6266.5, 6402.25]}),
+        ("peak_centroid", {**PEAK_CENTROID, "fibers": [[1, 312, 400], [313, 623]]}),
+        ("peak_centroid", {key: value for key, value in PEAK_CENTROID.items() if key != "dc_kms"}),
+        ("halo", {"amplitude": -0.1, "nlines": 2}),
+        ("halo", {"amplitude": 0.1, "nlines": 2, "rows": [257.5]}),
+        ("halo", {"nlines": 2}),
+        ("peak_centroid", {"nlines": 1200}),
+        ("line_width", {"nlines": 2505}),
+        ("line_width", {**LINE_WIDTH, "total": 0.0}),
+    ],
+)
+def test_check_wavecalib_schema(field, value):
+    checker = check_as_datatype(MegaraDataType.WAVE_CALIB)
+    with pytest.raises(ValidationError):
+        checker(wavecalib_state(**{field: value}))
+
+
+@pytest.mark.parametrize(
+    "field, value, message",
+    [
+        ("peak_centroid", {**PEAK_CENTROID, "dc_kms": [[14.2, None], [15.6, 8.7]]}, "dc_kms must have 3 rows"),
+        ("peak_centroid", {**PEAK_CENTROID, "dc_kms": [[14.2], [15.6, 8.7], [11.5, 3.0]]}, "of 2 values"),
+        ("peak_centroid", {**PEAK_CENTROID, "wavelengths": [6143.06, 6402.25, 6266.5]}, "must increase"),
+        ("halo", {**HALO, "profile": [0.08]}, "rows and profile"),
+    ],
+)
+def test_check_wavecalib_sizes(field, value, message):
+    """The sizes that the schema cannot describe"""
+    checker = check_as_datatype(MegaraDataType.WAVE_CALIB)
+    with pytest.raises(ValidationError, match=message):
+        checker(wavecalib_state(**{field: value}))

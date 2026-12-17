@@ -234,6 +234,31 @@ class StructChecker(Checker):
         return True
 
 
+class WaveCalibChecker(StructChecker):
+    """Checker of wavelength calibrations
+
+    After the schema, checks the sizes that the schema cannot describe: in
+    `peak_centroid`, a row of "dc_kms" per wavelength with a value per band
+    of "fibers", and in `halo`, a value of "profile" per row.
+    """
+
+    def check_post(self, obj, level=None):
+        peak = obj.get("peak_centroid") or {}
+        if peak:
+            nlines, nbands = len(peak["wavelengths"]), len(peak["fibers"])
+            rows = peak["dc_kms"]
+            if len(rows) != nlines or any(len(row) != nbands for row in rows):
+                raise ValidationError(
+                    f"peak_centroid: dc_kms must have {nlines} rows (wavelengths) of {nbands} values (bands of fibers)"
+                )
+            if any(w1 <= w0 for w0, w1 in zip(peak["wavelengths"], peak["wavelengths"][1:])):
+                raise ValidationError("peak_centroid: the wavelengths must increase")
+        halo = obj.get("halo") or {}
+        if "rows" in halo and len(halo["rows"]) != len(halo["profile"]):
+            raise ValidationError("halo: rows and profile must have the same length")
+        return True
+
+
 class BaseChecker(ImageChecker):
     """Base class of :class:`ExtChecker`"""
 
@@ -452,6 +477,7 @@ class CheckAsDatatype:
         spec_checker = ExtChecker(self.validator_image, ["spec_hdu_values"])
         sens_checker = MasterSensitivityChecker(self.validator_image)
         struct_checker = StructChecker(self.validator_json)
+        wavecalib_checker = WaveCalibChecker(self.validator_json)
 
         _megara_checkers = {}
         _megara_checkers[MegaraDataType.UNKNOWN] = check_null
@@ -497,7 +523,7 @@ class CheckAsDatatype:
         _megara_checkers[MegaraDataType.STRUCT_PROCESSED] = struct_checker
         _megara_checkers[MegaraDataType.TRACE_MAP] = struct_checker
         _megara_checkers[MegaraDataType.MODEL_MAP] = struct_checker
-        _megara_checkers[MegaraDataType.WAVE_CALIB] = struct_checker
+        _megara_checkers[MegaraDataType.WAVE_CALIB] = wavecalib_checker
 
         self._megara_checkers = _megara_checkers
 

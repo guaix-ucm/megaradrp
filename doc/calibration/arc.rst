@@ -194,7 +194,11 @@ with the background at 21-26 pixels, minus the peak of the calibration. The
 median per line and band of fibers (12 bands) is stored in the field
 ``peak_centroid`` of ``master_wlcalib``, in km/s, positive redward:
 ``wavelengths`` of the lines, ``fibers`` of each band and ``dc_kms``. The
-solution does not change. The isolated lines are few, 2 to 20 per VPH, so
+solution does not change. The fields ``halo``, ``line_width`` and
+``peak_centroid`` are described in the schema of the structured calibrations
+(``basestruct.json`` in :mod:`megaradrp.schemas`), with which
+``master_wlcalib`` is validated; the sizes of ``dc_kms`` are checked by
+:class:`megaradrp.validators.WaveCalibChecker`. The isolated lines are few, 2 to 20 per VPH, so
 between them the offset is interpolated linearly, and out of their range the
 value of the first or last line is used;
 :func:`megaradrp.processing.peakcentroid.broad_line_shift` gives the shift in

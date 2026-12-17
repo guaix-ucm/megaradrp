@@ -58,6 +58,15 @@
             "type_fqn": {
               "type": "string",
               "const": "megaradrp.products.wavecalibration.WavelengthCalibration"
+            },
+            "halo": {
+              "$ref": "#/definitions/halo"
+            },
+            "line_width": {
+              "$ref": "#/definitions/line_width"
+            },
+            "peak_centroid": {
+              "$ref": "#/definitions/peak_centroid"
             }
           }
         }
@@ -92,6 +101,150 @@
         }
       },
       "required": ["instrument", "type_fqn"]
+    },
+    "halo": {
+      "description": "Halo of the bright lines of the arc (megaradrp.processing.halo); empty when not measured",
+      "type": "object",
+      "properties": {
+        "amplitude": {
+          "type": "number",
+          "minimum": 0
+        },
+        "nlines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "profile": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        }
+      },
+      "dependencies": {
+        "rows": ["profile"],
+        "profile": ["rows"]
+      },
+      "anyOf": [
+        {
+          "maxProperties": 0
+        },
+        {
+          "required": ["amplitude", "nlines"]
+        }
+      ]
+    },
+    "line_width": {
+      "description": "Width of the arc lines relative to a reference (megaradrp.processing.linewidth.width_index); empty without a reference",
+      "type": "object",
+      "properties": {
+        "reference": {
+          "type": "string"
+        },
+        "total": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0
+        },
+        "centre": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0
+        },
+        "corners": {
+          "type": ["number", "null"],
+          "exclusiveMinimum": 0
+        },
+        "nlines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ncentre": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ncorners": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "anyOf": [
+        {
+          "maxProperties": 0
+        },
+        {
+          "required": ["reference", "total"]
+        }
+      ]
+    },
+    "peak_centroid": {
+      "description": "Offset between the centroid and the peak of the arc lines, km/s, per line and band of fibers (megaradrp.processing.peakcentroid); empty when not measured",
+      "type": "object",
+      "properties": {
+        "definition": {
+          "type": "string"
+        },
+        "window": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "background": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "wavelengths": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "minItems": 1
+        },
+        "fibers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "dc_kms": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "items": {
+              "type": ["number", "null"]
+            }
+          }
+        },
+        "nlines": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "anyOf": [
+        {
+          "maxProperties": 0
+        },
+        {
+          "required": ["wavelengths", "fibers", "dc_kms"]
+        }
+      ]
     },
     "meta_info": {
       "type": "object"
