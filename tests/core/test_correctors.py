@@ -94,3 +94,16 @@ def test_get_corrector_detector(instrument, getter, corrector_class):
     corrector = getter(None, {}, instrument, MegaraDataModel())
     assert isinstance(corrector, corrector_class)
     assert corrector.calibid == str(instrument.get_device("detector").origin.uuid)
+
+
+@pytest.mark.parametrize("method, warns", [(None, True), ("spline", True), ("prescan", False)])
+def test_get_corrector_bias_method(caplog, method, warns):
+    """Warn if the master bias was made with another zero level method"""
+    calib = calibration()
+    if method is not None:
+        calib.frame[0].header["OVSCMETH"] = method
+    rinput = types.SimpleNamespace(master_bias=calib)
+    with caplog.at_level("WARNING", logger="megaradrp.core.correctors"):
+        corrector = cor.get_corrector_bias(rinput, {}, None, MegaraDataModel())
+    assert isinstance(corrector, proc.BiasCorrector)
+    assert ("make the master bias again" in caplog.text) == warns

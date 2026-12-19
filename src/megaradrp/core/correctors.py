@@ -9,18 +9,19 @@
 
 """Load image correctors according to present calibrations"""
 
+import logging
 import warnings
 
 import numina.processing as proc
 from numina.processing.getters import get_corrector_for, load_corrector
 
-from megaradrp.processing.trimover import OverscanCorrector, TrimImage
+from megaradrp.processing.trimover import OverscanCorrector, TrimImage, OVERSCAN_METHODS
 from megaradrp.processing.trimover import GainCorrector
 from megaradrp.processing.slitflat import SlitFlatCorrector
 from megaradrp.processing.diffuselight import DiffuseLightCorrector
 
 get_corrector_bpm = get_corrector_for("master_bpm", proc.BadPixelCorrector, hwin=0, wwin=3)
-get_corrector_bias = get_corrector_for("master_bias", proc.BiasCorrector)
+_logger = logging.getLogger(__name__)
 get_corrector_dark = get_corrector_for("master_dark", proc.DarkCorrector)
 get_corrector_slit_flat = get_corrector_for("master_slitflat", SlitFlatCorrector)
 get_corrector_diffuse_light = get_corrector_for("diffuse_light_image", DiffuseLightCorrector)
@@ -39,6 +40,28 @@ def get_corrector_super(rinput, meta, key, correctorclass, datamodel):
         stacklevel=2,
     )
     return load_corrector(rinput, key, correctorclass, datamodel)
+
+
+def get_corrector_bias(rinput, meta, ins, datamodel):
+    """Corrector of the calibration master_bias, with BiasCorrector
+
+    Warn if the master bias was made with another zero level method than
+    the default of OverscanCorrector (keyword OVSCMETH; without it, the
+    master bias was made with the spline of megaradrp 0.30 and earlier).
+    """
+    value = getattr(rinput, "master_bias", None)
+    if value is not None:
+        with value.open() as hdul:
+            method = hdul[0].header.get("OVSCMETH", "spline")
+        default = OVERSCAN_METHODS[0]
+        if method != default:
+            _logger.warning(
+                "master_bias was made with the zero level method %r, the images are corrected with %r: "
+                "they differ by ~0.7-0.8 ADU, make the master bias again with this version",
+                method,
+                default,
+            )
+    return load_corrector(rinput, "master_bias", proc.BiasCorrector, datamodel)
 
 
 def get_corrector_overscan(rinput, meta, ins, datamodel):
