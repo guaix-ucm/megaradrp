@@ -34,9 +34,13 @@ _direc = ["normal", "mirror"]
 #: the row, fixed, that the master bias would remove anyway.
 PRESCAN_SKIP = 15
 PRESCAN_WIDTH = 30
-#: Rows of the running mean of the zero level. The zero level follows the
-#: signal of the ~10 previous rows, so it has to be followed row by row.
-ROW_WINDOW = 11
+#: Rows of the running mean of the zero level. Out of the first ~15 rows read,
+#: the zero level only changes slowly (~2 ADU along the frame), and the mean of
+#: one row of the prescan has a noise of ~0.35 ADU: a short window adds bands of
+#: that noise along the rows (0.1 ADU with 11 rows), that matter in faint
+#: sources. In bright images the zero level follows the signal of the previous
+#: rows (~1 ADU), that the window does not follow: 1e-4 of the signal.
+ROW_WINDOW = 101
 #: Methods of OverscanCorrector, the value of the keyword OVSCMETH.
 OVERSCAN_METHODS = ("prescan", "spline")
 

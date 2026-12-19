@@ -77,7 +77,7 @@ def raw_image(signal=10000.0):
     import astropy.io.fits as fits
 
     rows = numpy.arange(4212)
-    zero = 2000.0 + 3.0 * numpy.sin(rows / 150.0)
+    zero = 2000.0 + 3.0 * numpy.sin(rows / 600.0)
     data = numpy.repeat(zero[:, numpy.newaxis], 4196, axis=1)
     data[0:2056, 50:4146] += signal
     data[2156:4212, 50:4146] += signal
@@ -117,9 +117,12 @@ def test_prescan_correction():
     result = oc(img)
     data = result[0].data
     assert result[0].header["OVSCMETH"] == "prescan"
-    # the running mean of 11 rows smooths a sine of period ~940 rows by < 0.01 ADU
-    assert numpy.allclose(data[oc.trim1], 10000.0, atol=0.01)
-    assert numpy.allclose(data[oc.trim2], 10000.0, atol=0.01)
+    # the running mean of 101 rows smooths a sine of period ~3800 rows by < 0.01 ADU,
+    # and the first and last rows, with the slope of the sine, by < 0.1 ADU
+    assert numpy.allclose(data[oc.trim1], 10000.0, atol=0.1)
+    assert numpy.allclose(data[oc.trim2], 10000.0, atol=0.1)
+    assert numpy.allclose(data[oc.trim1][60:-60], 10000.0, atol=0.01)
+    assert numpy.allclose(data[oc.trim2][60:-60], 10000.0, atol=0.01)
 
 
 def test_spline_correction_biased():
@@ -139,3 +142,13 @@ def test_prescan_level_deviant_row():
     level, nbad = OverscanCorrector.prescan_level(data, (slice(0, 200), slice(15, 45)))
     assert nbad == 1
     assert numpy.allclose(level, 2000.0)
+
+
+def test_prescan_level_noise():
+    """With white noise in the prescan, the zero level of the rows has the noise of the mean of the window"""
+    rng = numpy.random.default_rng(1234)
+    data = 2000.0 + rng.normal(0.0, 1.9, size=(2056, 60))
+    level, nbad = OverscanCorrector.prescan_level(data, (slice(0, 2056), slice(15, 45)))
+    expected = 1.9 / numpy.sqrt(30 * 101)
+    assert nbad == 0
+    assert level[100:-100].std() < 1.5 * expected
