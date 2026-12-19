@@ -18,6 +18,7 @@ if sys.version_info[:2] <= (3, 10):
 import numpy as np
 import numpy
 from scipy.interpolate import LSQUnivariateSpline
+from scipy.ndimage import median_filter, uniform_filter1d
 from astropy.io import fits
 
 
@@ -27,6 +28,17 @@ _logger = logging.getLogger(__name__)
 
 
 _direc = ["normal", "mirror"]
+
+#: Columns of the prescan used for the zero level, counted from the first
+#: column read (unbinned): the first ones carry a transient of the start of
+#: the row, fixed, that the master bias would remove anyway.
+PRESCAN_SKIP = 15
+PRESCAN_WIDTH = 30
+#: Rows of the running mean of the zero level. The zero level follows the
+#: signal of the ~10 previous rows, so it has to be followed row by row.
+ROW_WINDOW = 11
+#: Methods of OverscanCorrector, the value of the keyword OVSCMETH.
+OVERSCAN_METHODS = ("prescan", "spline")
 
 
 def trimOut(img, detconf, direction="normal", out="trimmed.fits"):
@@ -156,9 +168,29 @@ def extract_w_paralell(img, mlist):
 
 
 class OverscanCorrector(Corrector):
-    """A Corrector Node that corrects a MEGARA image from overscan."""
+    """A Corrector Node that subtracts the zero level of each row of a MEGARA image.
 
-    def __init__(self, detconf, datamodel=None, calibid="calibid-unknown", dtype="float32"):
+    With ``method="prescan"`` (the default), the zero level of a row is the
+    mean of the columns 15-44 of its prescan, counted from the first column
+    read, smoothed with a running mean of 11 rows. The prescan is read before
+    the image pixels of its row, so it has no charge of the row. The serial
+    overscan has: its first column gets ~1.4 % of the signal of the row, and
+    columns 20-49 still 0.4-0.6 ADU per 10^4 ADU, so with bright images it
+    gives a zero level a few ADU too high.
+
+    With ``method="spline"``, the zero level is the method used up to
+    megaradrp 0.30: a spline with one knot fitted to the mean of the 50
+    columns of the serial overscan.
+
+    The method is written in the keyword OVSCMETH. A master bias must be made
+    with the same method as the images it corrects: the difference is
+    ~0.7-0.8 ADU.
+    """
+
+    def __init__(self, detconf, datamodel=None, calibid="calibid-unknown", dtype="float32", method="prescan"):
+        if method not in OVERSCAN_METHODS:
+            raise ValueError(f"method must be one of {OVERSCAN_METHODS}, not {method!r}")
+        self.method = method
 
         trim1 = get_conf_value(detconf, "trim1")
         trim2 = get_conf_value(detconf, "trim2")
@@ -187,6 +219,13 @@ class OverscanCorrector(Corrector):
         self.orow2 = (slice(middleX, middleY), slice(middleZ, middleT))
         self.pcol2 = (slice(prescanX, prescanY), slice(prescanZ, prescanT))
         self.ocol2 = (slice(overscanX, overscanY), slice(overscanZ, overscanT))
+
+        # Amplifier 1 reads towards column 0, amplifier 2 towards the last column
+        skip = PRESCAN_SKIP // bng[1]
+        end = (PRESCAN_SKIP + PRESCAN_WIDTH) // bng[1]
+        pcols1, pcols2 = self.pcol1[1], self.pcol2[1]
+        self.pwin1 = (self.pcol1[0], slice(pcols1.start + skip, pcols1.start + end))
+        self.pwin2 = (self.pcol2[0], slice(pcols2.stop - end, pcols2.stop - skip))
 
         # self.test_image()
         super(OverscanCorrector, self).__init__(datamodel=datamodel, calibid=calibid, dtype=dtype)
@@ -234,6 +273,31 @@ class OverscanCorrector(Corrector):
         oc2 = np.median(data[self.ocol2])
         _logger.debug("median col overscan2 is %f", oc2)
 
+        hdr = img["primary"].header
+        hdr["NUM-OVPE"] = self.calibid
+        hdr["OVSCMETH"] = (self.method, "Zero level of the rows: prescan or spline")
+        hdr["history"] = f"Overscan correction with {self.calibid}"
+        tnow = datetime.datetime.now(datetime.UTC)
+        hdr["history"] = f"Overscan correction time {tnow.isoformat()}"
+        hdr["history"] = f"Median of col overscan1 is {oc1}"
+        hdr["history"] = f"Median of col overscan2 is {oc2}"
+
+        if self.method == "prescan":
+            for label, region, trim in (("prescan1", self.pwin1, self.trim1), ("prescan2", self.pwin2, self.trim2)):
+                level, nbad = self.prescan_level(data, region)
+                data[trim] -= level[:, numpy.newaxis]
+                cols = region[1]
+                _logger.debug(
+                    "zero level from %s, columns %d-%d, median %f", label, cols.start, cols.stop - 1, np.median(level)
+                )
+                hdr["history"] = (
+                    f"Zero level from {label} columns {cols.start}-{cols.stop - 1}, "
+                    f"running mean of {ROW_WINDOW} rows, median {np.median(level):.3f}"
+                )
+                if nbad:
+                    hdr["history"] = f"{label}: {nbad} deviant rows replaced by the running median"
+            return img
+
         _logger.debug("compute spline for overscan1")
         fit1, spl1 = self.eval_spline_amp1(data)
         data[self.trim1] -= fit1[:, numpy.newaxis]
@@ -242,16 +306,7 @@ class OverscanCorrector(Corrector):
         fit2, spl2 = self.eval_spline_amp2(data)
         data[self.trim2] -= fit2[:, numpy.newaxis]
 
-        hdr = img["primary"].header
-        hdr["NUM-OVPE"] = self.calibid
-        hdr["history"] = f"Overscan correction with {self.calibid}"
-        tnow = datetime.datetime.now(datetime.UTC)
-        hdr["history"] = f"Overscan correction time {tnow.isoformat()}"
-        # hdr['history'] = 'Mean of prescan1 is %f' % p1
-        hdr["history"] = f"Median of col overscan1 is {oc1}"
         hdr["history"] = "Overscan1 correction is spline3"
-        # hdr['history'] = 'prescan2 is %f' %  p2
-        hdr["history"] = f"Median of col overscan2 is {oc2}"
         hdr["history"] = "Overscan2 correction is spline3"
 
         for spl, label in zip([spl1, spl2], ["overscan1", "overscan2"]):
@@ -261,6 +316,29 @@ class OverscanCorrector(Corrector):
             hdr["history"] = f"{label} coeffs {c.tolist()}"
 
         return img
+
+    @staticmethod
+    def prescan_level(data, region, window=ROW_WINDOW, nsig=5.0):
+        """Zero level of each row from the prescan columns in `region`.
+
+        The mean of the columns of each row, with the rows that deviate more
+        than `nsig` sigma from a running median replaced by it, smoothed with a
+        running mean of `window` rows.
+
+        Returns
+        -------
+        level : numpy.ndarray
+            Zero level of each row.
+        nbad : int
+            Number of rows replaced.
+        """
+        value = data[region].mean(axis=1, dtype="float64")
+        ref = median_filter(value, size=window, mode="nearest")
+        resid = value - ref
+        sigma = max(1.4826 * np.median(np.abs(resid)), 0.05)
+        bad = np.abs(resid) > nsig * sigma
+        value[bad] = ref[bad]
+        return uniform_filter1d(value, window, mode="nearest"), int(bad.sum())
 
     def fit_spline_amp1(self, data):
 
