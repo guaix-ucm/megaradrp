@@ -21,6 +21,10 @@ calibrations:
   description: Calibrations of MEGARA, release 2026.11.17, catalogs of lines that allow the refinement
   url: https://zenodo.org/records/24321742/files/guaix-ucm/megaradrp-calibrations-2026.11.17.zip
   known_hash: md5:d33b7a3af99a2ac372026111d9a0c006
+- name: megaradrp-calibrations-2026.12.22
+  description: Calibrations of MEGARA, release 2026.12.22, bad pixel masks with column 2550 in the right rows
+  url: https://zenodo.org/records/25537753/files/guaix-ucm/megaradrp-calibrations-2026.12.22.zip
+  known_hash: md5:093e85f065a50c779d578458f50dedc1
 modes:
 - name: Success
   summary: A mode where the recipe successes

@@ -131,9 +131,12 @@ extinction table are valid for all the profiles, the bad pixel masks
 depend on the profile. This dataset requires numina 0.42 or later.
 
 The dataset 2026.11.17 corrects eight catalogs of lines of 2026.11, that
-had no line to refine the wavelength calibration.
+had no line to refine the wavelength calibration. The dataset 2026.12.22
+corrects the bad pixel masks: the dead segment of column 2550 is rows
+2056-2176 of the trimmed image (counted from 0), the masks had rows
+2055-2175.
 
-To change from a previous dataset (2026.2 or 2026.11) to 2026.11.17,
+To change from a previous dataset (2026.2, 2026.11 or 2026.11.17) to 2026.12.22,
 install the new dataset in a new directory (``--base-path``): the files of
 the previous dataset would remain in the old directory.
 :program:`numina run` warns when the dataset installed in ``calibsdir`` is
