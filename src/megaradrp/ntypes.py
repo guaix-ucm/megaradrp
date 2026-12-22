@@ -11,7 +11,9 @@
 
 import logging
 
+from numina.array.defects import DefectTable
 from numina.core import DataFrameType
+import numina.store.envelope as envelope
 from numina.types.product import DataProductMixin
 from numina.types.datatype import DataType
 from numina.types.array import ArrayType, ArrayNType
@@ -146,9 +148,61 @@ class MasterSlitFlat(ProcessedImageProduct):
 
 
 class MasterBPM(ProcessedImageProduct):
-    """Bad Pixel Mask product"""
+    """Bad Pixel Mask product, a FITS image
+
+    The value of each pixel of the mask is the OR of the flags of
+    :class:`numina.array.dqflags.DQFlag` of its defects, 0 for a good
+    pixel (1 dead, 2 low response, 4 hot, 8 reduced response, 16 warm...).
+    The recipes correct the pixels with the flags of
+    :data:`megaradrp.core.correctors.BPM_CORRECT_FLAGS`, the others are
+    only marked. The mask applies to the images of any date.
+
+    See Also
+    --------
+    MasterBPMTable: the mask as a table of defects with dates
+    """
 
     DATATYPE = MegaraDataType.MASTER_BPM
+
+
+class MasterBPMTable(DataProductMixin, DataType):
+    """Bad pixel mask as a table of the defects of the detector, with their dates
+
+    The table is read from an ECSV file (format 2) as a
+    :class:`numina.array.defects.DefectTable`: rectangular regions of
+    pixels, the flags of :class:`numina.array.dqflags.DQFlag` of their
+    defects, and the dates between which they apply. The mask of each
+    image is the OR of the regions valid on its date of observation,
+    with the same flags as in :class:`MasterBPM`.
+    """
+
+    __numina_formats__ = {1: "_datatype_load", 2: "_load_ecsv_defects"}
+
+    def __init__(self):
+        super().__init__(ptype=DefectTable)
+
+    def _load_ecsv_defects(self, path):
+        """Read a table of defects, format 2"""
+        return DefectTable.from_ecsv(path)
+
+    def _datatype_load(self, obj):
+        """Read a table of defects from an ECSV file without envelope
+
+        Raises
+        ------
+        numina.store.envelope.FormatError
+            If `obj` is not an ECSV file (a FITS mask, read by :class:`MasterBPM`).
+        """
+        if obj is None:
+            return None
+        if envelope.container(obj) != "ecsv":
+            raise envelope.FormatError(f"{obj}: not a table of defects in ECSV")
+        return DefectTable.from_ecsv(obj)
+
+    def validate(self, obj):
+        if obj is None:
+            return True
+        return super().validate(obj)
 
 
 class CRMasks(ProcessedImageProduct):

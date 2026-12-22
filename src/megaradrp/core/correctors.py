@@ -12,6 +12,7 @@
 import logging
 import warnings
 
+from numina.array.dqflags import DQFlag
 import numina.processing as proc
 from numina.processing.getters import get_corrector_for, load_corrector
 
@@ -20,7 +21,12 @@ from megaradrp.processing.trimover import GainCorrector
 from megaradrp.processing.slitflat import SlitFlatCorrector
 from megaradrp.processing.diffuselight import DiffuseLightCorrector
 
-get_corrector_bpm = get_corrector_for("master_bpm", proc.BadPixelCorrector, hwin=0, wwin=3)
+#: Flags of the bad pixel mask whose pixels are corrected, interpolated
+#: along the row. The pixels with other flags (reduced response, warm...)
+#: are only marked, the slit flat corrects the reduced response.
+BPM_CORRECT_FLAGS = DQFlag.DEAD | DQFlag.LOWRESP | DQFlag.HOT
+
+get_corrector_bpm = get_corrector_for("master_bpm", proc.BadPixelCorrector, hwin=0, wwin=3, flags=BPM_CORRECT_FLAGS)
 _logger = logging.getLogger(__name__)
 get_corrector_dark = get_corrector_for("master_dark", proc.DarkCorrector)
 get_corrector_slit_flat = get_corrector_for("master_slitflat", SlitFlatCorrector)

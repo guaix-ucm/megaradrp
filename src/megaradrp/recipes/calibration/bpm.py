@@ -51,6 +51,9 @@ class BadPixelsMaskRecipe(MegaraBaseRecipe):
     bad-pixels by finding outliers in the ratio of the two images.
 
     The mask is returned in the field `master_bpm` of the recipe result.
+    It is an image of 16 bit integers with the flags of
+    :class:`numina.array.dqflags.DQFlag`: 0 for the good pixels, 1 (DEAD)
+    for the pixels with low ratio and 4 (HOT) for those with high ratio.
     """
 
     master_bias = reqs.MasterBiasRequirement()
@@ -76,7 +79,8 @@ class BadPixelsMaskRecipe(MegaraBaseRecipe):
 
         ratio, mask, sigma = ccdmask(reduced1[0].data, reduced2[0].data, mode="full")
 
-        hdu = fits.PrimaryHDU(mask, header=reduced1[0].header)
+        # flags of numina.array.dqflags.DQFlag, DEAD and HOT
+        hdu = fits.PrimaryHDU(mask.astype("int16"), header=reduced1[0].header)
         hdu.header["UUID"] = str(uuid.uuid4())
 
         self.set_product_headers(hdu.header)

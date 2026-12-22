@@ -50,3 +50,25 @@ def test_bpm_corrector(simulated_flats, master_bpm):
     # the flats (5000 counts with a quantum efficiency of 0.8)
     assert recipe.reduced[0].header["NUM-BPM"]
     assert np.allclose(np.median(data[~bad]), 4000, rtol=0.01)
+
+
+def test_bpm_corrector_table(simulated_flats, master_bpm):
+    """The mask as a table of defects gives the same image as the FITS mask"""
+    from numina.array.defects import DefectTable, Region
+
+    mask = fits.getdata(master_bpm)
+    regions = [Region(int(row), int(row), int(col), int(col), int(mask[row, col])) for row, col in np.argwhere(mask)]
+    table = DefectTable(regions, mask.shape, uuid="2c0b4ad5-4a43-4b8e-9a4f-0d2f3e6b7c81")
+
+    reduced = []
+    for value in [DataFrame(filename=str(master_bpm)), table]:
+        ob = make_obresult("MegaraBiasImage", simulated_flats.low, simulated_flats.header)
+        recipe = DerivedRecipe()
+        ri = recipe.create_input(
+            obresult=ob, master_bias=DataFrame(filename=str(simulated_flats.master_bias)), master_bpm=value
+        )
+        recipe.run(ri)
+        reduced.append(recipe.reduced[0])
+
+    assert reduced[1].header["NUM-BPM"] == table.uuid
+    np.testing.assert_array_equal(reduced[0].data, reduced[1].data)

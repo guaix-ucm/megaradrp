@@ -28,9 +28,14 @@ class MasterBiasRequirement(Requirement):
 
 
 class MasterBPMRequirement(Requirement):
+    """The mask of bad pixels: a table of defects with dates, or a FITS image"""
+
     def __init__(self, optional=True):
         super(MasterBPMRequirement, self).__init__(
-            megaradrp.ntypes.MasterBPM, "Master Bad Pixel Mask", optional=optional, validation=False
+            MultiType(megaradrp.ntypes.MasterBPMTable, megaradrp.ntypes.MasterBPM),
+            "Master Bad Pixel Mask",
+            optional=optional,
+            validation=False,
         )
 
 

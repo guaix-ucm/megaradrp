@@ -92,15 +92,82 @@ Master Bad Pixel Mask
 *********************
 
 Master Bad Pixel Mask is produced by the recipe :class:`~megaradrp.recipes.calibration.bpm.BadPixelsMaskRecipe`.
-Each bad pixel mask frame is a multiextension FITS file with the following extensions.
+Each bad pixel mask frame is a FITS file with the following extensions.
 
   ===============    =======   ========   =======================
   Extension name     Type      Version    Contents
   ===============    =======   ========   =======================
-  ``PRIMARY``        Primary              The Bad Pixel Mask level
+  ``PRIMARY``        Primary              The flags of the bad pixels
   ===============    =======   ========   =======================
 
-Master bad pixel mask frames are represented by :class:`~megaradrp.types.MasterBPM`.
+Master bad pixel masks are represented by :class:`~megaradrp.ntypes.MasterBPM`.
+The value of each pixel is the sum (OR) of the flags of its defects, defined in
+:class:`numina.array.dqflags.DQFlag`, 0 for a good pixel:
+
+  =====  ===========  =====================================================  ===========
+  Value  Flag         Defect                                                 Corrected
+  =====  ===========  =====================================================  ===========
+  1      ``DEAD``     no response                                            yes
+  2      ``LOWRESP``  response much lower than the neighbours                yes
+  4      ``HOT``      high dark current                                      yes
+  8      ``REDUCED``  response somewhat lower, corrected by the slit flat    no
+  16     ``WARM``     dark current above the normal pixels                   no
+  =====  ===========  =====================================================  ===========
+
+The recipes interpolate along the row the pixels with any of the flags of
+:data:`megaradrp.core.correctors.BPM_CORRECT_FLAGS` (``DEAD``, ``LOWRESP`` and
+``HOT``), the other pixels of the mask are counted in the ``HISTORY`` of the
+images but not changed. The masks with the value 1 in the bad pixels, such as
+those of the datasets of calibrations up to 2026.12.22, mark them as dead.
+
+A mask of bad pixels can also be an ECSV table of defects with dates,
+represented by :class:`~megaradrp.ntypes.MasterBPMTable`. The requirement
+``master_bpm`` of the recipes accepts a table or a FITS image. Each row of the table is a rectangular region of
+the trimmed image, with the rows and columns counted from 0, both ends included:
+
+  ===========================  ==============================================================
+  Column                       Contents
+  ===========================  ==============================================================
+  ``row_start``, ``row_end``   first and last rows of the region
+  ``col_start``, ``col_end``   first and last columns of the region
+  ``flags``                    flags of the defects of the region
+  ``valid_from``               date (ISO 8601) from which the region applies, empty for always
+  ``valid_to``                 date from which it no longer applies, empty if it still does
+  ``comment``                  description of the defect
+  ===========================  ==============================================================
+
+The mask of each image is the sum (OR) of the regions valid on its date of
+observation (``DATE-OBS``). A pixel that changes its kind of defect has one
+row for each kind, and a defect that disappears has a ``valid_to`` date. The
+meta of the table has ``shape``, the shape of the trimmed image, and the
+envelope of the calibration files. This is the table of a mask with the dead
+segment of column 2550:
+
+.. code-block:: text
+
+    # %ECSV 1.0
+    # ---
+    # datatype:
+    # - {name: row_start, datatype: int64}
+    # - {name: row_end, datatype: int64}
+    # - {name: col_start, datatype: int64}
+    # - {name: col_end, datatype: int64}
+    # - {name: flags, datatype: int64}
+    # - {name: valid_from, datatype: string}
+    # - {name: valid_to, datatype: string}
+    # - {name: comment, datatype: string}
+    # meta: !!omap
+    # - {envelope: 1}
+    # - {instrument: MEGARA}
+    # - {type: MasterBPMTable}
+    # - {format: 2}
+    # - {uuid: ...}
+    # - {profile: ...}
+    # - tags: {}
+    # - shape: [4112, 4096]
+    # schema: astropy-2.0
+    row_start row_end col_start col_end flags valid_from valid_to comment
+    2056 2176 2550 2550 1 "" "" "column 2550, dead segment"
 
 Master Slit Flat
 ****************

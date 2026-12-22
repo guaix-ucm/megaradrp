@@ -26,6 +26,8 @@
 
 .. autoclass:: megaradrp.ntypes.MasterBPM
 
+.. autoclass:: megaradrp.ntypes.MasterBPMTable
+
 .. autoclass:: megaradrp.ntypes.MasterBias
 
 .. autoclass:: megaradrp.ntypes.MasterDark
