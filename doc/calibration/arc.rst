@@ -82,7 +82,8 @@ The result ``fwhm_image`` describes the FWHM of the arc lines, along the
 spectral direction, over the detector. The FWHM is measured with a Gaussian fit
 plus a constant background in one of every three fibers, only in bright lines
 that are isolated (no other peak above 3 % of the line within 10 pixels) and
-not saturated in the reduced image. A 2D Legendre polynomial of degree 6 in the
+not saturated in the reduced image (see
+:mod:`megaradrp.processing.saturation`). A 2D Legendre polynomial of degree 6 in the
 column and 4 in the fiber, fitted with sigma clipping, describes the FWHM; in
 the archive arcs it follows the lines with a scatter of about 3 % of the FWHM.
 

@@ -30,6 +30,12 @@
 .. automodule:: megaradrp.processing.peakcentroid
    :members:
 
+:mod:`megaradrp.processing.saturation` --- Saturated pixels
+-----------------------------------------------------------
+
+.. automodule:: megaradrp.processing.saturation
+   :members:
+
 :mod:`megaradrp.processing.cube` --- Data cubes
 -----------------------------------------------
 

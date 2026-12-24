@@ -50,10 +50,8 @@ ISO_DIST = 10
 ISO_FRAC = 0.03
 # the fit uses HALF pixels at each side of the peak
 HALF = 7
-# saturated: a pixel of the reduced image (without overscan and bias) over
-# this level within SAT_COLS columns and SAT_ROWS rows of the line. Raw
-# 60000 ADU, minus a bias level of about 2100 ADU
-SATURATION = 58000.0
+# saturated: a saturated pixel of the image within SAT_COLS columns and
+# SAT_ROWS rows of the line
 SAT_COLS = 3
 SAT_ROWS = 4
 # degree of the model in the column and in the fiber
@@ -126,7 +124,7 @@ def _isolated_peaks(spec):
     return result
 
 
-def measure_line_widths(rss, apertures, wlcalib, image=None, fiber_step=FIBER_STEP):
+def measure_line_widths(rss, apertures, wlcalib, saturated=None, fiber_step=FIBER_STEP):
     """Gaussian FWHM of the bright isolated lines of an arc
 
     Parameters
@@ -139,8 +137,9 @@ def measure_line_widths(rss, apertures, wlcalib, image=None, fiber_step=FIBER_ST
     wlcalib : WavelengthCalibration
         The wavelength calibration of the arc, the fibers with a valid
         solution are measured.
-    image : numpy.ndarray, optional
-        The reduced image of the arc (without overscan and bias), to reject
+    saturated : numpy.ndarray of bool, optional
+        Mask of the saturated pixels of the reduced image of the arc, given by
+        :func:`megaradrp.processing.saturation.saturated_pixels`, to reject the
         saturated lines. Without it, the saturation is not checked.
     fiber_step : int
         One of every `fiber_step` fibers with a valid solution is measured.
@@ -158,7 +157,6 @@ def measure_line_widths(rss, apertures, wlcalib, image=None, fiber_step=FIBER_ST
     centres = {ap.fibid: ap.aper_center() for ap in apertures.contents if ap.valid}
     solutions = {fibsol.fibid: fibsol.solution.coeff for fibsol in wlcalib.contents if fibsol.valid}
     fibids = sorted(set(centres) & set(solutions))[::fiber_step]
-    saturated = None if image is None else image >= SATURATION
 
     rows = []
     for fibid in fibids:

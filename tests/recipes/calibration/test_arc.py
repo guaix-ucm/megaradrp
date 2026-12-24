@@ -331,9 +331,10 @@ class Extractor(Node):
 def run_arc(monkeypatch, thar):
     """Run the recipe, with the reduction and the extraction replaced"""
 
-    def run(recipe, vph="LR-R", speclamp=None, **kwds):
+    def run(recipe, vph="LR-R", speclamp=None, rspeed="SLOW", **kwds):
         catalog, rss = thar
         reduced = fits.HDUList([fits.PrimaryHDU(numpy.zeros((10, 10)))])
+        reduced[0].header["RSPEED"] = rspeed
         monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: None)
         monkeypatch.setattr(
             arcmod, "basic_processing_with_combination", lambda rinput, flow, method, method_kwargs: reduced
@@ -386,6 +387,35 @@ def test_arc_run_fwhm_image(run_arc, recipe):
     # one of every three fibers
     assert set(lines["fiber"]) == set(VALID[::3])
     assert numpy.allclose(fwhm_image[0].data, 1.5 * 2.3548, rtol=0.03)
+
+
+@pytest.mark.parametrize("rspeed, gains", [("SLOW", (1.76, 1.63)), ("FAST", (3.70, 3.43))])
+def test_arc_run_saturation(run_arc, recipe, monkeypatch, rspeed, gains):
+    """The saturated pixels depend on the gain of the readout mode, and are used in both measurements"""
+    calls = []
+    masks = []
+
+    def saturated_pixels(image, gain1, gain2):
+        calls.append((image.shape, gain1, gain2))
+        masks.append(numpy.zeros(image.shape, dtype=bool))
+        return masks[-1]
+
+    used = []
+
+    def spy(function):
+        def measure(*args, saturated=None, **kwds):
+            used.append(saturated)
+            return function(*args, saturated=saturated, **kwds)
+
+        return measure
+
+    monkeypatch.setattr(arcmod, "saturated_pixels", saturated_pixels)
+    monkeypatch.setattr(arcmod, "measure_line_widths", spy(arcmod.measure_line_widths))
+    monkeypatch.setattr(arcmod, "measure_peak_centroid", spy(arcmod.measure_peak_centroid))
+    run_arc(recipe, rspeed=rspeed)
+    assert calls == [((10, 10), *gains)]
+    assert len(used) == 2
+    assert all(mask is masks[0] for mask in used)
 
 
 def test_arc_run_line_width(run_arc, recipe):

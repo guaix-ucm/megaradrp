@@ -61,8 +61,8 @@ MAX_FRAC = 0.6
 # tail is not measured: the fit takes part of a high background as tail. In 120 archive flats the
 # median background is 0.07 (p99 0.22), and 0.89 in a flat where the tail was wrong.
 MAX_BACKGROUND = 0.3
-# approximate noise of the reduced image (ADU): gain and readout variance, for the weights
-GAIN, RON2 = 1.5, 4.0
+# approximate readout variance of the reduced image (electrons^2), for the weights
+RON2 = 11.0
 
 
 def gap_fibers(tracemap):
@@ -113,7 +113,7 @@ def fit_gap(d, v, cen, tail_len):
     order = sorted(cen)
     nf = len(order)
     below = np.array([g in order[: nf // 2] for g in order])
-    var = (RON2 + np.maximum(v, 0) / GAIN) / NCOL
+    var = (RON2 + np.maximum(v, 0)) / NCOL
     w = 1 / np.sqrt(var)
     xx = d[:, None]
     centres = np.array([cen[g] for g in order])

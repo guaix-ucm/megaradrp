@@ -120,13 +120,15 @@ def test_error_cut():
 
 
 def test_saturated():
-    """A line with a saturated pixel of the reduced image near its trace is not used"""
-    image = numpy.zeros((NFIBERS * 10 + 20, NCOLS))
+    """A line with a saturated pixel near its trace is not used"""
+    saturated = numpy.zeros((NFIBERS * 10 + 20, NCOLS), dtype=bool)
     fibid = 4
     x = CENTRES[5]
     column = int(round(NCOLS - 1 - x))
-    image[5 + 10 * fibid + 2, column + 1] = peakcentroid.SATURATION
-    lines = peakcentroid.measure_peak_centroid(make_rss(), make_wlcalib(), apertures=make_tracemap(), image=image)
+    saturated[5 + 10 * fibid + 2, column + 1] = True
+    lines = peakcentroid.measure_peak_centroid(
+        make_rss(), make_wlcalib(), apertures=make_tracemap(), saturated=saturated
+    )
     assert len(lines) == NFIBERS * len(CENTRES) - 1
     assert not numpy.any((lines["fiber"] == fibid) & (numpy.abs(lines["x"] - x) < 1))
 
@@ -210,14 +212,14 @@ def test_arc_recipe_stores_peak_centroid(caplog):
 
     recipe = ArcCalibrationRecipe()
     wlcalib = make_wlcalib()
-    image = numpy.zeros((NFIBERS * 10 + 20, NCOLS))
+    saturated = numpy.zeros((NFIBERS * 10 + 20, NCOLS), dtype=bool)
     with caplog.at_level(logging.INFO):
-        recipe.store_peak_centroid(make_rss(), image, make_tracemap(), wlcalib)
+        recipe.store_peak_centroid(make_rss(), saturated, make_tracemap(), wlcalib)
     assert len(wlcalib.peak_centroid["wavelengths"]) == len(CENTRES)
     assert len(wlcalib.peak_centroid["fibers"]) == peakcentroid.NBANDS
     assert "offset between the centroid and the peak" in caplog.text
     wlcalib = make_wlcalib()
     with caplog.at_level(logging.INFO):
-        recipe.store_peak_centroid(numpy.full((NFIBERS, NCOLS), BACK), image, make_tracemap(), wlcalib)
+        recipe.store_peak_centroid(numpy.full((NFIBERS, NCOLS), BACK), saturated, make_tracemap(), wlcalib)
     assert wlcalib.peak_centroid == {}
     assert "no isolated lines" in caplog.text

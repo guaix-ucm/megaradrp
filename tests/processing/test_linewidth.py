@@ -84,13 +84,13 @@ def test_measure_line_widths_isolated():
 
 
 def test_measure_line_widths_saturated():
-    """A line with a saturated pixel of the reduced image near its trace is not used"""
-    image = numpy.zeros((NFIBERS * 10 + 20, NCOLS))
+    """A line with a saturated pixel near its trace is not used"""
+    saturated = numpy.zeros((NFIBERS * 10 + 20, NCOLS), dtype=bool)
     fibid = 4
     x = CENTRES[5]
     column = int(round(NCOLS - 1 - x))
-    image[5 + 10 * fibid + 2, column + 1] = linewidth.SATURATION
-    lines = linewidth.measure_line_widths(make_rss(), make_tracemap(), make_wlcalib(), image=image)
+    saturated[5 + 10 * fibid + 2, column + 1] = True
+    lines = linewidth.measure_line_widths(make_rss(), make_tracemap(), make_wlcalib(), saturated=saturated)
     assert len(lines) == len(FIBERS[::3]) * len(CENTRES) - 1
     assert not numpy.any((lines["fiber"] == fibid) & (numpy.abs(lines["x"] - x) < 1))
 

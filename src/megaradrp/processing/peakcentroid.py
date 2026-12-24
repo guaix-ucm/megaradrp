@@ -47,7 +47,7 @@ import warnings
 import numpy
 from astropy.table import Table
 
-from megaradrp.processing.linewidth import MIN_NOISE, SAT_COLS, SAT_ROWS, SATURATION
+from megaradrp.processing.linewidth import MIN_NOISE, SAT_COLS, SAT_ROWS
 
 C_KMS = 299792.458
 # peaks with a prominence over NSIGMA times the noise
@@ -125,7 +125,7 @@ def _first_moment(spec, x0):
     return x0 + moment, error
 
 
-def measure_peak_centroid(rss, wlcalib, apertures=None, image=None):
+def measure_peak_centroid(rss, wlcalib, apertures=None, saturated=None):
     """Offset between the centroid and the peak of the isolated bright lines of an arc
 
     Parameters
@@ -137,10 +137,11 @@ def measure_peak_centroid(rss, wlcalib, apertures=None, image=None):
         The wavelength calibration of the arc, the fibers with a valid
         solution are measured.
     apertures : TraceMap or ModelMap, optional
-        The traces of the fibers, to reject saturated lines with `image`.
-    image : numpy.ndarray, optional
-        The reduced image of the arc (without overscan and bias). Without
-        it, or without `apertures`, the saturation is not checked.
+        The traces of the fibers, to reject saturated lines with `saturated`.
+    saturated : numpy.ndarray of bool, optional
+        Mask of the saturated pixels of the reduced image of the arc, given by
+        :func:`megaradrp.processing.saturation.saturated_pixels`. Without it,
+        or without `apertures`, the saturation is not checked.
 
     Returns
     -------
@@ -156,10 +157,10 @@ def measure_peak_centroid(rss, wlcalib, apertures=None, image=None):
     naxis1 = rss.shape[1]
     solutions = {fibsol.fibid: fibsol.solution.coeff for fibsol in wlcalib.contents if fibsol.valid}
     centres = {}
-    saturated = None
-    if apertures is not None and image is not None:
+    if apertures is None:
+        saturated = None
+    elif saturated is not None:
         centres = {ap.fibid: ap.aper_center() for ap in apertures.contents if ap.valid}
-        saturated = image >= SATURATION
 
     rows = []
     for fibid in sorted(solutions):

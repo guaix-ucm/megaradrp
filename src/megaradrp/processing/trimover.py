@@ -22,10 +22,14 @@ from scipy.ndimage import median_filter, uniform_filter1d
 from astropy.io import fits
 
 
+from numina.datamodel import get_imgid
 from numina.exceptions import RecipeError
 from numina.processing import Corrector
 
 _logger = logging.getLogger(__name__)
+
+#: Readout mode of the images without the keyword RSPEED
+DEFAULT_MODE = "SLOW"
 
 
 _direc = ["normal", "mirror"]
@@ -398,6 +402,45 @@ class TrimImage(Corrector):
         return img
 
 
+def image_gains(img, detconf):
+    """The readout mode of an image and the gains of its two amplifiers
+
+    Parameters
+    ----------
+    img : HDUList
+        The readout mode is its keyword ``RSPEED``, an image without it is
+        taken as :data:`DEFAULT_MODE`.
+    detconf : dict
+        Configuration of the detector. Its key ``gain`` has, for each readout
+        mode, the gains in electrons per ADU of the amplifiers 1 (lower half
+        of the trimmed image) and 2 (upper half).
+
+    Returns
+    -------
+    mode : str
+    gain1, gain2 : float
+
+    Raises
+    ------
+    RecipeError
+        If the gain of the readout mode of the image is not known.
+    """
+    gains = detconf["gain"]
+    mode = img["primary"].header.get("RSPEED")
+    if mode is None:
+        mode = DEFAULT_MODE
+        _logger.warning("image %s has no RSPEED, its gain is the one of %s", get_imgid(img), mode)
+    try:
+        gain1, gain2 = gains[mode]
+    except KeyError:
+        known = ", ".join(gains)
+        raise RecipeError(
+            f"the gain of the readout mode RSPEED={mode!r} of image {get_imgid(img)} "
+            f"is not known, the modes are {known}"
+        ) from None
+    return mode, gain1, gain2
+
+
 class GainCorrector(Corrector):
     """A Corrector Node that converts MEGARA images from ADU to electrons.
 
@@ -407,9 +450,8 @@ class GainCorrector(Corrector):
     Parameters
     ----------
     detconf : dict
-        Configuration of the detector. Its key ``gain`` has, for each readout
-        mode, the gains in electrons per ADU of the amplifiers 1 (lower half
-        of the trimmed image) and 2 (upper half).
+        Configuration of the detector, with the gains of each readout mode,
+        see :func:`image_gains`.
     datamodel : DataModel, optional
     calibid : str
         Identifier of the configuration, recorded in the header.
@@ -417,39 +459,13 @@ class GainCorrector(Corrector):
         Type of the corrected data.
     """
 
-    #: Readout mode of the images without the keyword RSPEED
-    DEFAULT_MODE = "SLOW"
-
     def __init__(self, detconf, datamodel=None, calibid="calibid-unknown", dtype="float32"):
         self.detconf = detconf
-        self.gains = self.detconf["gain"]
         super(GainCorrector, self).__init__(datamodel=datamodel, calibid=calibid, dtype=dtype)
-
-    def get_gains(self, img):
-        """The readout mode of the image and the gains of its two amplifiers
-
-        Raises
-        ------
-        RecipeError
-            If the gain of the readout mode of the image is not known.
-        """
-        mode = img["primary"].header.get("RSPEED")
-        if mode is None:
-            mode = self.DEFAULT_MODE
-            _logger.warning("image %s has no RSPEED, its gain is the one of %s", self.get_imgid(img), mode)
-        try:
-            gain1, gain2 = self.gains[mode]
-        except KeyError:
-            known = ", ".join(self.gains)
-            raise RecipeError(
-                f"the gain of the readout mode RSPEED={mode!r} of image {self.get_imgid(img)} "
-                f"is not known, the modes are {known}"
-            ) from None
-        return mode, gain1, gain2
 
     def run(self, img):
         imgid = self.get_imgid(img)
-        mode, gain1, gain2 = self.get_gains(img)
+        mode, gain1, gain2 = image_gains(img, self.detconf)
         _logger.debug("gain correction in image %s, readout mode %s", imgid, mode)
 
         # img[0] = trimOut(img[0], self.detconf)
