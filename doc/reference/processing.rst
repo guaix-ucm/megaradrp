@@ -12,6 +12,12 @@
 .. automodule:: megaradrp.processing.wavecalibration
    :members:
 
+:mod:`megaradrp.processing.bias` --- Bias correction
+----------------------------------------------------
+
+.. automodule:: megaradrp.processing.bias
+   :members:
+
 :mod:`megaradrp.processing.halo` --- Halo of the bright lines
 -------------------------------------------------------------
 

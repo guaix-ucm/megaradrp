@@ -7,7 +7,7 @@
   "date_end": null,
   "components":
   [
-    {"id": "detector", "uuid": "2e02e135-2325-47c9-9975-466b445b0b8b"},
+    {"id": "detector", "uuid": "4f0eb08c-c760-406d-b388-11f1de8e0e4a"},
     {"id": "pseudoslit", "uuid": "78f6d437-85d6-4d7a-bdb7-1e043368b442"}
   ]
 }

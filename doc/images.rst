@@ -31,6 +31,25 @@ Its size may be 4096x4112 for trimmed images or 4196x4212 for unprocessed, raw i
 
 Processed Frame is represented by :class:`~megaradrp.types.ProcessedFrame`.
 
+The images are converted from ADU to electrons (``BUNIT = 'ELECTRON'``) after the subtraction of the bias, with
+the gain of the readout mode of each image, its keyword ``RSPEED``. The gains are in the configuration of the
+detector, and are written in the ``HISTORY`` of the images:
+
+  ========  ===========================  ===========================
+  RSPEED    Amplifier 1 (lower half)     Amplifier 2 (upper half)
+  ========  ===========================  ===========================
+  ``SLOW``  1.76 e\ :sup:`-`/ADU         1.63 e\ :sup:`-`/ADU
+  ``FAST``  3.70 e\ :sup:`-`/ADU         3.43 e\ :sup:`-`/ADU
+  ========  ===========================  ===========================
+
+They were measured with pairs of flat images of the GTC public archive, from 2018 to 2024 in ``SLOW`` and in one
+night of 2022 in ``FAST``. Between May 2019 and March 2020 the gain in ``SLOW`` was 4% higher in both amplifiers;
+the pipeline does not correct this change. The images of other readout modes are rejected.
+
+The versions of the pipeline before 0.31 used 1.73 and 1.60 e\ :sup:`-`/ADU for all the images. A master sensitivity
+made with them must not be used with images reduced with these gains, nor the other way round: the flux would be
+wrong by 2%, or by a factor of 2.1 in the images read in ``FAST`` mode.
+
 Processed RSS
 *************
 Processed Row Stacked Spectra is the type of any image produced by the pipeline that represents

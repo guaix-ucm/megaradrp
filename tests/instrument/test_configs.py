@@ -41,3 +41,6 @@ def test_loader1(conf, uuix):
     assert isinstance(ins, InstrumentGeneric)
     assert str(ins.origin.uuid) == uuix
     assert obs.profile == uuix
+    # the gain of the two amplifiers in each readout mode
+    gain = ins.get_property("detector.scan")["gain"]
+    assert gain == {"SLOW": [1.76, 1.63], "FAST": [3.70, 3.43]}

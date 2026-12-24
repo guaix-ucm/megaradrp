@@ -5,10 +5,12 @@ import numpy
 import numina.processing as proc
 import pytest
 from numina.core import DataFrame
+from numina.exceptions import RecipeError
 from numina.util.node import IdNode
 
 import megaradrp.core.correctors as cor
 from megaradrp.datamodel import MegaraDataModel
+from megaradrp.processing.bias import BiasCorrector
 from megaradrp.processing.diffuselight import DiffuseLightCorrector
 from megaradrp.processing.slitflat import SlitFlatCorrector
 from megaradrp.processing.trimover import GainCorrector, OverscanCorrector, TrimImage
@@ -26,7 +28,7 @@ def calibration(value=2.0):
 # key of the requirement, function, class of the corrector
 CORRECTORS = [
     ("master_bpm", cor.get_corrector_bpm, proc.BadPixelCorrector),
-    ("master_bias", cor.get_corrector_bias, proc.BiasCorrector),
+    ("master_bias", cor.get_corrector_bias, BiasCorrector),
     ("master_dark", cor.get_corrector_dark, proc.DarkCorrector),
     ("master_slitflat", cor.get_corrector_slit_flat, SlitFlatCorrector),
     ("diffuse_light_image", cor.get_corrector_diffuse_light, DiffuseLightCorrector),
@@ -105,5 +107,68 @@ def test_get_corrector_bias_method(caplog, method, warns):
     rinput = types.SimpleNamespace(master_bias=calib)
     with caplog.at_level("WARNING", logger="megaradrp.core.correctors"):
         corrector = cor.get_corrector_bias(rinput, {}, None, MegaraDataModel())
-    assert isinstance(corrector, proc.BiasCorrector)
+    assert isinstance(corrector, BiasCorrector)
     assert ("make the master bias again" in caplog.text) == warns
+
+
+def image(rspeed=None, value=100, dtype="uint16"):
+    hdu = fits.PrimaryHDU(numpy.full((10, 20), value, dtype=dtype))
+    hdu.header["UUID"] = "11111111-2222-3333-4444-555555555555"
+    if rspeed is not None:
+        hdu.header["RSPEED"] = rspeed
+    return fits.HDUList([hdu])
+
+
+@pytest.mark.parametrize(
+    "bias_mode, mode, warns",
+    [
+        ("SLOW", "SLOW", False),
+        ("SLOW", "FAST", True),
+        ("FAST", "SLOW", True),
+        (None, "FAST", False),
+        ("SLOW", None, False),
+    ],
+)
+def test_corrector_bias_readout_mode(caplog, bias_mode, mode, warns):
+    """Warn if the image and the master bias were read in different modes"""
+    calib = calibration()
+    calib.frame[0].header["OVSCMETH"] = "prescan"
+    if bias_mode is not None:
+        calib.frame[0].header["RSPEED"] = bias_mode
+    corrector = cor.get_corrector_bias(types.SimpleNamespace(master_bias=calib), {}, None, MegaraDataModel())
+    with caplog.at_level("WARNING", logger="megaradrp"):
+        result = corrector(image(mode))
+    assert ("use a master bias of the same readout mode" in caplog.text) == warns
+    assert numpy.allclose(result[0].data, 98.0)
+
+
+@pytest.mark.parametrize("mode, gains", [("SLOW", (1.76, 1.63)), ("FAST", (3.70, 3.43)), (None, (1.76, 1.63))])
+def test_corrector_gain(caplog, instrument, mode, gains):
+    """The gain is the one of the readout mode of the image, SLOW without RSPEED"""
+    corrector = cor.get_corrector_gain(None, {}, instrument, MegaraDataModel())
+    with caplog.at_level("WARNING", logger="megaradrp"):
+        result = corrector(image(mode))
+    assert ("has no RSPEED" in caplog.text) == (mode is None)
+    assert numpy.allclose(result[0].data[:5], 100 * gains[0])
+    assert numpy.allclose(result[0].data[5:], 100 * gains[1])
+    header = result[0].header
+    assert header["BUNIT"] == "ELECTRON"
+    assert header["NUM-GAIN"] == str(instrument.get_device("detector").origin.uuid)
+    history = list(header["HISTORY"])
+    assert f"Gain correction readout mode {mode or 'SLOW'}" in history
+    assert f"Gain1 correction value {gains[0]}" in history
+    assert f"Gain2 correction value {gains[1]}" in history
+
+
+def test_corrector_gain_mixed_modes(instrument):
+    """The same corrector uses the gain of each image"""
+    corrector = cor.get_corrector_gain(None, {}, instrument, MegaraDataModel())
+    values = [corrector(image(mode))[0].data[0, 0] for mode in ("SLOW", "FAST", "SLOW")]
+    assert numpy.allclose(values, [176, 370, 176])
+
+
+def test_corrector_gain_unknown_mode(instrument):
+    """The images read in a mode without gain are rejected"""
+    corrector = cor.get_corrector_gain(None, {}, instrument, MegaraDataModel())
+    with pytest.raises(RecipeError, match="RSPEED='ENG_SPEED'.*the modes are SLOW, FAST"):
+        corrector(image("ENG_SPEED"))

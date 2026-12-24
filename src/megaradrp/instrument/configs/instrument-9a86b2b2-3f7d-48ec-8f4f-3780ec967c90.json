@@ -7,7 +7,7 @@
   "name": "MEGARA",
   "components":
   [
-    {"id": "detector", "uuid": "2e02e135-2325-47c9-9975-466b445b0b8b"},
+    {"id": "detector", "uuid": "4f0eb08c-c760-406d-b388-11f1de8e0e4a"},
     {"id": "pseudoslit", "uuid": "97d48545-3258-473e-9311-00e390999d52"}
   ]
 }

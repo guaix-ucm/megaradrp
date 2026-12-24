@@ -6,7 +6,7 @@
   "type": "instrument",
   "name": "MEGARA",
   "components": [
-    {"id": "detector", "uuid": "2e02e135-2325-47c9-9975-466b445b0b8b"},
+    {"id": "detector", "uuid": "4f0eb08c-c760-406d-b388-11f1de8e0e4a"},
     {"id": "pseudoslit", "uuid": "715c7ced-f989-42a6-bb74-a5b5cda0495c"},
     {"id": "LCB", "uuid": "06fc5d6d-d20b-4eba-b3fa-57696f0a1103"}
   ]

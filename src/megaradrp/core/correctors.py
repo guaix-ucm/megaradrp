@@ -16,6 +16,7 @@ from numina.array.dqflags import DQFlag
 import numina.processing as proc
 from numina.processing.getters import get_corrector_for, load_corrector
 
+from megaradrp.processing.bias import BiasCorrector
 from megaradrp.processing.trimover import OverscanCorrector, TrimImage, OVERSCAN_METHODS
 from megaradrp.processing.trimover import GainCorrector
 from megaradrp.processing.slitflat import SlitFlatCorrector
@@ -54,11 +55,15 @@ def get_corrector_bias(rinput, meta, ins, datamodel):
     Warn if the master bias was made with another zero level method than
     the default of OverscanCorrector (keyword OVSCMETH; without it, the
     master bias was made with the spline of megaradrp 0.30 and earlier).
+    The corrector warns if the readout mode of an image is not the one
+    of the master bias.
     """
+    rspeed = None
     value = getattr(rinput, "master_bias", None)
     if value is not None:
         with value.open() as hdul:
             method = hdul[0].header.get("OVSCMETH", "spline")
+            rspeed = hdul[0].header.get("RSPEED")
         default = OVERSCAN_METHODS[0]
         if method != default:
             _logger.warning(
@@ -67,7 +72,7 @@ def get_corrector_bias(rinput, meta, ins, datamodel):
                 method,
                 default,
             )
-    return load_corrector(rinput, "master_bias", proc.BiasCorrector, datamodel)
+    return load_corrector(rinput, "master_bias", BiasCorrector, datamodel, rspeed=rspeed)
 
 
 def get_corrector_overscan(rinput, meta, ins, datamodel):
@@ -81,7 +86,7 @@ def get_corrector_trimming(rinput, meta, ins, datamodel):
 
 
 def get_corrector_gain(rinput, meta, ins, datamodel):
-    """Correct from gain"""
+    """Convert to electrons with the gain of the readout mode of each image"""
     return GainCorrector(
         detconf=ins.get_property("detector.scan"),
         datamodel=datamodel,
