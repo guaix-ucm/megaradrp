@@ -6,7 +6,7 @@ The easiest way to install megaradrp is using `pip`, the default Python
 package manager, in a virtual environment or in a conda environment.
 
 
-megaradrp works with Python >= 3.11, and requires numina >= 0.41.
+megaradrp works with Python >= 3.11, and requires numina >= 0.43.
 
 
 ******************
@@ -78,15 +78,14 @@ Dependencies
 The MEGARA Pipeline package requires the following packages installed in order to
 be able to be installed and work properly:
 
- - `python <https://www.python.org>`_ >= 3.10
- - `numina <https://pypi.org/project/numina/>`_ >= 0.40
+ - `python <https://www.python.org>`_ >= 3.11
+ - `numina <https://pypi.org/project/numina/>`_ >= 0.43
  - `numpy <https://numpy.org/>`_
  - `scipy <https://scipy.org/>`_ >= 1.12
- - `astropy <https://www.astropy.org/>`_ >= 6.1.7
+ - `astropy <https://www.astropy.org/>`_ >= 7.0
  - `scikit-image <https://scikit-image.org/>`_
  - `jsonschema <https://python-jsonschema.readthedocs.io/en/stable/>`_
  - `matplotlib <https://matplotlib.org/>`_
- - `pooch <https://www.fatiando.org/pooch/>`_
 
 The complete list is in the file ``pyproject.toml`` of the source code.
 If you install with pip, the dependencies will be installed automatically.

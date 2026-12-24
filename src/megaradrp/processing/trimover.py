@@ -181,7 +181,7 @@ class OverscanCorrector(Corrector):
 
     With ``method="prescan"`` (the default), the zero level of a row is the
     mean of the columns 15-44 of its prescan, counted from the first column
-    read, smoothed with a running mean of 11 rows. The prescan is read before
+    read, smoothed with a running mean of 101 rows. The prescan is read before
     the image pixels of its row, so it has no charge of the row. The serial
     overscan has: its first column gets ~1.4 % of the signal of the row, and
     columns 20-49 still 0.4-0.6 ADU per 10^4 ADU, so with bright images it
