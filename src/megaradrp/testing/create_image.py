@@ -82,12 +82,12 @@ def create_rss(scene, wlmap):
 def generate_bias_file():
     """A simulated flat, of a detector with dead pixels
 
-    .. deprecated:: 0.23
+    .. deprecated:: 0.30
             The tests use the fixture `simulated_flats`. It will be
-            removed in 0.24
+            removed in 0.40
 
     """
-    warnings.warn("'generate_bias_file' is deprecated, it will be removed in 0.24", DeprecationWarning, stacklevel=2)
+    warnings.warn("'generate_bias_file' is deprecated, it will be removed in 0.40", DeprecationWarning, stacklevel=2)
     qe = 0.8 * np.ones(DSHAPE)
     qe[0:15, 0:170] = 0.0
     detector = make_detector(qe=qe)
@@ -115,12 +115,12 @@ def create_detector():
 def create_sample_files(temporary_path, number=5):
     """Simulated flats, master bias and mask of bad pixels, in temporary_path
 
-    .. deprecated:: 0.23
+    .. deprecated:: 0.30
             The tests use the fixtures `simulated_flats` and `master_bpm`.
-            It will be removed in 0.24
+            It will be removed in 0.40
 
     """
-    warnings.warn("'create_sample_files' is deprecated, it will be removed in 0.24", DeprecationWarning, stacklevel=2)
+    warnings.warn("'create_sample_files' is deprecated, it will be removed in 0.40", DeprecationWarning, stacklevel=2)
     from megaradrp.recipes.calibration.bpm import BadPixelsMaskRecipe
 
     qe = 0.8 * np.ones(DSHAPE)

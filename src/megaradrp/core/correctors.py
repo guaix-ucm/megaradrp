@@ -37,11 +37,11 @@ get_corrector_diffuse_light = get_corrector_for("diffuse_light_image", DiffuseLi
 def get_corrector_super(rinput, meta, key, correctorclass, datamodel):
     """The corrector of the calibration rinput.<key>
 
-    .. deprecated:: 0.23
+    .. deprecated:: 0.30
         Use numina.processing.getters.load_corrector.
     """
     warnings.warn(
-        "get_corrector_super is deprecated, it will be removed in 0.24, "
+        "get_corrector_super is deprecated, it will be removed in 0.40, "
         "use numina.processing.getters.load_corrector",
         DeprecationWarning,
         stacklevel=2,
