@@ -1,3 +1,4 @@
+import logging
 import types
 
 from astropy.io import fits
@@ -11,6 +12,7 @@ import megaradrp.recipes.scientific.base as base
 from megaradrp.datamodel import create_default_fiber_header
 from megaradrp.instrument.focalplane import FocalPlaneConf
 from megaradrp.processing.fluxcalib import PIXLIM_KEYS
+from megaradrp.products.tracemap import GeometricTrace, TraceMap
 from megaradrp.recipes.scientific.lcb import LCBImageRecipe
 from megaradrp.testing.create_image import create_rss
 
@@ -129,13 +131,25 @@ IDENTITY = Identity()
 FLOWS = [IDENTITY, "flow2"]
 
 
+def make_traces():
+    """Trace map with a fiber in the row 5 of the images of `make_frame`"""
+    traces = TraceMap()
+    traces.total_fibers = 623
+    traces.ref_column = 5
+    traces.contents.append(GeometricTrace(1, 1, 0, 9, [5.0]))
+    return traces
+
+
+TRACES = make_traces()
+
+
 def make_base_input(**kwds):
     configuration = types.SimpleNamespace(get_property=lambda name: {"gain": {"SLOW": [1.76, 1.63]}})
     values = dict(
         obresult=types.SimpleNamespace(configuration=configuration, frames=["frame1", "frame2", "frame3"]),
         method="mean",
         method_kwargs={},
-        master_apertures="traces",
+        master_apertures=TRACES,
         master_wlcalib="wlcalib",
         master_fiberflat="fiberflat",
         master_twilight=None,
@@ -197,7 +211,7 @@ def test_base_run(monkeypatch):
     assert calls == [
         ("combination", "mean", {}),
         ("save", "reduced_image.fits"),
-        ("reduction_1d", "traces", "wlcalib", "fiberflat", None, [0.5]),
+        ("reduction_1d", TRACES, "wlcalib", "fiberflat", None, [0.5]),
         ("save", "reduced_rss.fits"),
     ]
     # the 2D image is a copy, with the headers of the recipe
@@ -236,13 +250,40 @@ def test_base_run_saturation(monkeypatch, method, expected):
     assert reduced2d[0].header["SATNPIX"] == len(expected)
 
 
+@pytest.mark.parametrize("offset, expected", [([0.0], 1), ([-4.0], 0)])
+def test_base_run_nonlinearity(monkeypatch, caplog, offset, expected):
+    """The loss of flux is estimated in the image that is extracted, with the offset of the traces"""
+    recipe = LCBImageRecipe()
+    frame = make_frame()
+    frame[0].data[5:8] = 1.63 * 40000.0
+    images = []
+
+    def reduction_1d(img, *args, offset):
+        images.append(img)
+        return empty_rss()
+
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: FLOWS)
+    monkeypatch.setattr(base, "basic_processing_with_combination", combine_frames(frame))
+    monkeypatch.setattr(recipe, "run_reduction_1d", reduction_1d)
+    monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: None)
+
+    with caplog.at_level(logging.INFO):
+        recipe.base_run(make_base_input(extraction_offset=offset))
+    (img,) = images
+    assert img[0].header["NLNFIB"] == expected
+    assert ("lose more than 1 %" in caplog.text) == bool(expected)
+    # the traces of the calibration are not changed
+    assert TRACES.global_offset.coef.tolist() == [0.0]
+
+
 def test_base_run_auto_offset(monkeypatch):
     """With extraction_offset "auto", the measured offset is used and recorded in the HISTORY"""
     recipe = LCBImageRecipe()
     offsets = []
 
     def resolve(rinput, trace_repr, flow=None):
-        assert (rinput.extraction_offset, trace_repr) == ("auto", "traces")
+        assert rinput.extraction_offset == "auto"
+        assert trace_repr is TRACES
         # without the counter of saturated pixels, the images are not counted twice
         assert flow is FLOWS
         return [-2.1, 1e-4], ["Extraction offset measured: [-2.1000, 0.0001]"]

@@ -203,6 +203,18 @@ def _extract_simple_rss(arr, borders, axis=0, out=None):
 extract_simple_rss2 = extract.extract_simple_rss
 
 
+def shift_traces(trace_repr, offset):
+    """The traces with an additional `offset`, a list of coefficients. The calibration is not modified"""
+    if not offset:
+        return trace_repr
+    trace_repr = copy.copy(trace_repr)
+    trace_repr.global_offset = trace_repr.global_offset + nppol.Polynomial(offset)
+    # the extraction matrices of a ModelMap depend on the offset
+    if hasattr(trace_repr, "_wcols"):
+        trace_repr._wcols = None
+    return trace_repr
+
+
 class ApertureExtractor(numina.processing.Corrector):
     """A Node that extracts apertures.
 
@@ -213,14 +225,7 @@ class ApertureExtractor(numina.processing.Corrector):
 
     def __init__(self, trace_repr, datamodel=None, dtype="float32", processes=0, offset=None):
 
-        if offset:
-            # a copy, the calibration is not modified
-            trace_repr = copy.copy(trace_repr)
-            trace_repr.global_offset = trace_repr.global_offset + nppol.Polynomial(offset)
-            # the extraction matrices of a ModelMap depend on the offset
-            if hasattr(trace_repr, "_wcols"):
-                trace_repr._wcols = None
-
+        trace_repr = shift_traces(trace_repr, offset)
         self.trace_repr = trace_repr
         self.processes = processes
         super(ApertureExtractor, self).__init__(datamodel=datamodel, calibid=trace_repr.uuid, dtype=dtype)

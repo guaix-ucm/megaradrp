@@ -57,6 +57,11 @@ class MOSImageRecipe(ImageRecipe):
     ``SATNPIX``, ``SATNIMG`` and ``SATNFIB``, with a warning in the log (see
     :mod:`megaradrp.processing.saturation`).
 
+    The flux lost by the non-linearity of the detector is not corrected either:
+    it is estimated for each fiber, with a warning in the log if it is larger
+    than 1 %, and summarized in the keywords ``NLLOSS``, ``NLPEAK``,
+    ``NLNFIB`` and ``NLNPIX`` (see :mod:`megaradrp.processing.nonlinearity`).
+
     The sky is subtracted by combining the the fibers marked as `SKY`
     in the fibers configuration. The RSS with sky subtracted is returned in the
     field `final_rss` of the recipe result.

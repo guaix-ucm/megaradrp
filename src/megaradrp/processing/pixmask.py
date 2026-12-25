@@ -50,6 +50,38 @@ def bits_set(mask):
     return [1 << k for k in range(value.bit_length()) if value & (1 << k)]
 
 
+def aperture_rows(trace_repr, ncols, half_rows=APERTURE_HALF_ROWS):
+    """The rows of the detector within `half_rows` rows of the centre of the trace of each fiber
+
+    Parameters
+    ----------
+    trace_repr : TraceMap or ModelMap
+        The traces of the fibers, with the offset of the image in its
+        `global_offset`.
+    ncols : int
+        Number of columns of the image.
+    half_rows : int, optional
+
+    Yields
+    ------
+    fibid : int
+        The fibers without a valid trace are skipped.
+    rows : numpy.ndarray of int
+        Its shape is (2 * half_rows + 1, ncols). The rows can be out of the image.
+    """
+    cols = numpy.arange(ncols)
+    delta = numpy.arange(-half_rows, half_rows + 1)[:, numpy.newaxis]
+    for aper in trace_repr.contents:
+        if not aper.valid:
+            continue
+        center = aper.aper_center()
+        offset = trace_repr.global_offset(center(trace_repr.ref_column))
+        rows = numpy.rint(center(cols) + offset)
+        if not numpy.all(numpy.isfinite(rows)):
+            continue
+        yield aper.fibid, rows.astype(int) + delta
+
+
 def extract_pixmask(mask, trace_repr, half_rows=APERTURE_HALF_ROWS):
     """The mask of the fibers, from the mask of the image of the detector
 
@@ -75,19 +107,10 @@ def extract_pixmask(mask, trace_repr, half_rows=APERTURE_HALF_ROWS):
     if not mask.any():
         return result
     cols = numpy.arange(ncols)
-    for aper in trace_repr.contents:
-        if not aper.valid:
-            continue
-        center = aper.aper_center()
-        offset = trace_repr.global_offset(center(trace_repr.ref_column))
-        rows = numpy.rint(center(cols) + offset)
-        if not numpy.all(numpy.isfinite(rows)):
-            continue
-        rows = rows.astype(int)
-        for delta in range(-half_rows, half_rows + 1):
-            near = rows + delta
+    for fibid, rows in aperture_rows(trace_repr, ncols, half_rows):
+        for near in rows:
             inside = (near >= 0) & (near < nrows)
-            result[aper.fibid - 1, inside] |= mask[near[inside], cols[inside]]
+            result[fibid - 1, inside] |= mask[near[inside], cols[inside]]
     return result
 
 

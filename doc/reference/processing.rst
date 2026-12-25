@@ -36,6 +36,12 @@
 .. automodule:: megaradrp.processing.pixmask
    :members:
 
+:mod:`megaradrp.processing.nonlinearity` --- Non-linearity of the detector
+--------------------------------------------------------------------------
+
+.. automodule:: megaradrp.processing.nonlinearity
+   :members:
+
 :mod:`megaradrp.processing.saturation` --- Saturated pixels
 -----------------------------------------------------------
 

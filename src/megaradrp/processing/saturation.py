@@ -180,14 +180,14 @@ def report_saturation(rss, nimages, logger=None):
         hdr["SATNIMG"],
         nimages,
         len(fibids),
-        _short_list(fibids),
+        short_list(fibids),
         wl1,
         wl2,
         PIXMASK_EXTNAME,
     )
 
 
-def _short_list(values, nmax=10):
+def short_list(values, nmax=10):
     """The first values, separated by commas"""
     text = ", ".join(str(value) for value in values[:nmax])
     return text if len(values) <= nmax else text + ", ..."

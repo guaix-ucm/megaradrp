@@ -21,12 +21,13 @@ from numina.processing.combine import basic_processing_with_combination
 from megaradrp.core.recipe import MegaraBaseRecipe
 import megaradrp.requirements as reqs
 
-from megaradrp.processing.aperture import ApertureExtractor
+from megaradrp.processing.aperture import ApertureExtractor, shift_traces
 from megaradrp.processing.wavecalibration import WavelengthCalibrator
 from megaradrp.processing.fiberflat import FlipLR, FiberFlatCorrector
 from megaradrp.processing.twilight import TwilightCorrector
 from megaradrp.processing.extractobj import compute_centroid, compute_dar
 from megaradrp.processing.halo import apply_halo_correction
+from megaradrp.processing.nonlinearity import report_loss
 from megaradrp.processing.pixmask import pixmask_hdu
 from megaradrp.processing.saturation import SaturationCounter, report_saturation
 from megaradrp.processing.sky import subtract_sky, subtract_sky_rss
@@ -38,6 +39,8 @@ class ImageRecipe(MegaraBaseRecipe):
     The saturated pixels of each image are flagged in the extension ``PIXMASK``
     of the RSS, and summarized in keywords and in the log, see
     :mod:`megaradrp.processing.saturation`. Their flux is not corrected.
+    The flux lost by the non-linearity of the detector is only estimated, see
+    :mod:`megaradrp.processing.nonlinearity`.
     """
 
     # Requirements
@@ -92,6 +95,8 @@ class ImageRecipe(MegaraBaseRecipe):
         img.append(pixmask_hdu(saturated * int(DQFlag.SATURATED)))
 
         offset, history = self.resolve_extraction_offset(rinput, rinput.master_apertures, flow=flow1)
+
+        report_loss(img, detconf, shift_traces(rinput.master_apertures, offset), logger=self.logger)
 
         # 1D, extraction, Wl calibration, Flat fielding
         reduced_rss = self.run_reduction_1d(
