@@ -1,5 +1,5 @@
 #
-# Copyright 2011-2023 Universidad Complutense de Madrid
+# Copyright 2011-2026 Universidad Complutense de Madrid
 #
 # This file is part of Megara DRP
 #
@@ -30,9 +30,11 @@ from megaradrp.ntypes import ProcessedRSS, ProcessedFrame, ProcessedSpectrum
 from megaradrp.ntypes import ReferenceSpectrumTable, ReferenceExtinctionTable
 from megaradrp.ntypes import MasterSensitivity
 from megaradrp.processing.extractobj import extract_star, generate_sensitivity
+from megaradrp.processing.fluxcalib import check_qc_sensitivity, exclude_saturated
 from megaradrp.processing.fluxcalib import sensitivity_skip_windows, smooth_sensitivity, windows_check
 from megaradrp.processing.extractobj import mix_values, compute_broadening
 from megaradrp.processing.centroid import calc_centroid_brightest
+from megaradrp.processing.saturation import saturated_rss
 from megaradrp.recipes.scientific.base import ImageRecipe
 
 
@@ -66,6 +68,11 @@ class LCBStandardRecipe(ImageRecipe):
     result named 'reduced_rss.fits'. This RSS is also returned in the field
     `reduced_rss` of the recipe result.
 
+    The saturated pixels of the images are not corrected: they are flagged in
+    the extension ``PIXMASK`` of the RSS products and counted in their keywords
+    ``SATNPIX``, ``SATNIMG`` and ``SATNFIB``, with a warning in the log (see
+    :mod:`megaradrp.processing.saturation`).
+
     The sky is subtracted by combining the the fibers marked as `SKY`
     in the fibers configuration. The RSS with sky subtracted is returned ini the
     field `final_rss` of the recipe result.
@@ -83,6 +90,14 @@ class LCBStandardRecipe(ImageRecipe):
     By default the spline has 5 fixed knots, equidistant in the region of
     valid flux, so that the result is reproducible (`smoothing_knots`,
     `smoothing_adaptive`).
+
+    The fit also skips the wavelengths where any fiber of the star is saturated
+    (extension ``PIXMASK`` of the RSS), extended by the Gaussian that degrades
+    the resolution. If they are at a border of the region of valid flux, the
+    region is cut. The fraction of the region lost is the
+    keyword ``SATLOST`` of `master_sensitivity`: the quality of the result is
+    PARTIAL if it is over 5 %, and BAD if it is over 20 %. In a BAD result,
+    those wavelengths are not skipped, and the sensitivity is wrong.
 
     """
 
@@ -140,6 +155,13 @@ class LCBStandardRecipe(ImageRecipe):
         hdr["NUMTYPE"] = ("MASTER_SENSITIVITY", "Product type")
         hdr["IMGTYPE"] = ("MASTER_SENSITIVITY", "Product type")
         return hdr
+
+    def run_qc(self, recipe_input, recipe_result):
+        """Quality of the sensitivity, from the wavelengths lost by the saturation of the star"""
+        with recipe_result.master_sensitivity.open() as hdul:
+            recipe_result.qc = check_qc_sensitivity(hdul[0].header)
+        self.logger.info("Result QC is %s", recipe_result.qc)
+        return recipe_result
 
     def run(self, rinput):
 
@@ -236,15 +258,19 @@ class LCBStandardRecipe(ImageRecipe):
 
         sens = sens_raw.copy()
         self.set_product_headers(sens.header)
+        # the wavelengths where any fiber of the star is saturated are not used
+        saturated = saturated_rss(final)[colids].any(axis=0)
+        lost = exclude_saturated(sens.header, wl_aa.value, saturated, sigma, logger=self.logger)
         windows = sensitivity_skip_windows() if rinput.skip_sensitivity_windows else []
         windows = windows + [tuple(w) for w in rinput.extra_skip_windows]
         sens.data, knots = smooth_sensitivity(
             wl_aa.value,
             sens_raw.data,
-            sens_raw.header,
+            sens.header,
             knots=rinput.smoothing_knots,
             adaptive=rinput.smoothing_adaptive,
             skip_windows=windows,
+            lost=lost,
         )
         knots_text = ", ".join(f"{k:.1f}" for k in knots)
         self.logger.info("sensitivity smoothed with the knots %s, skipping %d windows", knots_text, len(windows))

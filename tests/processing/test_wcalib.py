@@ -5,6 +5,7 @@ import numpy.polynomial.polynomial as nppol
 from numina.array.wavecalib.solutionarc import CrLinear, SolutionArcCalibration
 
 from megaradrp.instrument import WLCALIB_PARAMS
+from megaradrp.processing.pixmask import pixmask_hdu
 from megaradrp.products.wavecalibration import FiberSolutionArcCalibration, WavelengthCalibration
 from megaradrp.testing.create_header import create_spec_header
 from megaradrp.testing.create_image import create_rss
@@ -279,3 +280,26 @@ def test_wavelength_calibrator(raw_rss):
     result = WavelengthCalibrator(solution)(rss)
     assert result is rss
     assert "Resample span=2" in result[0].header["HISTORY"]
+
+
+def test_calibrate_wl_rss_pixmask(raw_rss):
+    """The mask of the pixels has the wavelengths of its fiber, in its coverage"""
+    rss = make_raw_rss(raw_rss)
+    mask = numpy.zeros((623, 200), dtype="int16")
+    mask[0, 100] = 128
+    # the border of the fiber, partially removed by the span
+    mask[1, 0] = 128
+    # a fiber without wavelength calibration
+    mask[5] = 128
+    rss.append(pixmask_hdu(mask))
+    target = SimpleWcs1D(crval=3990.0, crpix=1.0, cdelt=0.5)
+    result = calibrate_wl_rss(rss, make_solution([1, 2, 3], COEFF), 500, target, span=2)
+    flags = result["PIXMASK"].data
+    assert flags.shape == (623, 500)
+    # the pixel 101 (1-based), 4100.5-4101.5 A
+    wavelengths = 3990.0 + 0.5 * numpy.flatnonzero(flags[0])
+    assert wavelengths.min() == 4100.5
+    assert wavelengths.max() == 4101.5
+    assert numpy.count_nonzero(flags[1]) == 1
+    assert numpy.all(result["WLMAP"].data[1, flags[1] > 0] == 1)
+    assert not flags[2:].any()

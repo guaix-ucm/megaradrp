@@ -1,5 +1,5 @@
 #
-# Copyright 2011-2023 Universidad Complutense de Madrid
+# Copyright 2011-2026 Universidad Complutense de Madrid
 #
 # This file is part of Megara DRP
 #
@@ -51,6 +51,11 @@ class MOSImageRecipe(ImageRecipe):
     The resulting RSS is saved as an intermediate
     result named 'reduced_rss.fits'. This RSS is also returned in the field
     `reduced_rss` of the recipe result.
+
+    The saturated pixels of the images are not corrected: they are flagged in
+    the extension ``PIXMASK`` of the RSS products and counted in their keywords
+    ``SATNPIX``, ``SATNIMG`` and ``SATNFIB``, with a warning in the log (see
+    :mod:`megaradrp.processing.saturation`).
 
     The sky is subtracted by combining the the fibers marked as `SKY`
     in the fibers configuration. The RSS with sky subtracted is returned in the

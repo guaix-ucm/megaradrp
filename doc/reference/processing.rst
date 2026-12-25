@@ -30,6 +30,12 @@
 .. automodule:: megaradrp.processing.peakcentroid
    :members:
 
+:mod:`megaradrp.processing.pixmask` --- Mask of the quality of the pixels
+-------------------------------------------------------------------------
+
+.. automodule:: megaradrp.processing.pixmask
+   :members:
+
 :mod:`megaradrp.processing.saturation` --- Saturated pixels
 -----------------------------------------------------------
 

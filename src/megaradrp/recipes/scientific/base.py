@@ -15,6 +15,7 @@ from numina.core import Parameter
 from numina.core.requirements import ObservationResultRequirement
 from numina.util.flow import SerialFlow
 from numina.array import combine
+from numina.array.dqflags import DQFlag
 from numina.processing.combine import basic_processing_with_combination
 
 from megaradrp.core.recipe import MegaraBaseRecipe
@@ -26,11 +27,18 @@ from megaradrp.processing.fiberflat import FlipLR, FiberFlatCorrector
 from megaradrp.processing.twilight import TwilightCorrector
 from megaradrp.processing.extractobj import compute_centroid, compute_dar
 from megaradrp.processing.halo import apply_halo_correction
+from megaradrp.processing.pixmask import pixmask_hdu
+from megaradrp.processing.saturation import SaturationCounter, report_saturation
 from megaradrp.processing.sky import subtract_sky, subtract_sky_rss
 
 
 class ImageRecipe(MegaraBaseRecipe):
-    """Base Image."""
+    """Base Image.
+
+    The saturated pixels of each image are flagged in the extension ``PIXMASK``
+    of the RSS, and summarized in keywords and in the log, see
+    :mod:`megaradrp.processing.saturation`. Their flux is not corrected.
+    """
 
     # Requirements
     obresult = ObservationResultRequirement()
@@ -64,15 +72,24 @@ class ImageRecipe(MegaraBaseRecipe):
         flow1 = self.init_filters(rinput, rinput.obresult.configuration)
         fmethod = getattr(combine, rinput.method)
 
-        img = basic_processing_with_combination(rinput, flow1, method=fmethod, method_kwargs=rinput.method_kwargs)
+        # the saturated pixels are counted in each image, after the overscan and the trimming
+        detconf = rinput.obresult.configuration.get_property("detector.scan")
+        counter = SaturationCounter(detconf, datamodel=self.datamodel)
+        flows = [SerialFlow([flow1[0], counter])] + list(flow1[1:])
+
+        img = basic_processing_with_combination(rinput, flows, method=fmethod, method_kwargs=rinput.method_kwargs)
         hdr = img[0].header
         self.set_base_headers(hdr)
+        saturated = counter.combined_mask(rinput.method)
+        counter.write_keywords(hdr, saturated)
         if rinput.halo_correction:
             apply_halo_correction(img, rinput.master_wlcalib, logger=self.logger)
 
         self.save_intermediate_img(img, "reduced_image.fits")
 
         reduced2d = copy.deepcopy(img)
+        # converted to the fibers in the 1D reduction
+        img.append(pixmask_hdu(saturated * int(DQFlag.SATURATED)))
 
         offset, history = self.resolve_extraction_offset(rinput, rinput.master_apertures, flow=flow1)
 
@@ -87,6 +104,7 @@ class ImageRecipe(MegaraBaseRecipe):
         )
         for line in history:
             reduced_rss[0].header.add_history(line)
+        report_saturation(reduced_rss, len(rinput.obresult.frames), logger=self.logger)
         self.save_intermediate_img(reduced_rss, "reduced_rss.fits")
 
         return reduced2d, reduced_rss

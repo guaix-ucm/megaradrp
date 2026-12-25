@@ -5,8 +5,10 @@ import numpy
 
 from megaradrp.datamodel import MegaraDataModel
 from numina.exceptions import ValidationError
+from numina.types.qc import QC
 
 from megaradrp.processing.fluxcalib import FluxCalibration, update_flux_limits, WAVLIM_KEYS, PIXLIM_KEYS
+from megaradrp.processing.fluxcalib import check_qc_sensitivity, exclude_saturated
 from megaradrp.processing.fluxcalib import sensitivity_skip_windows, smooth_sensitivity, windows_check
 from megaradrp.testing.create_wcs import generate_wcs
 
@@ -178,6 +180,101 @@ def test_smooth_sensitivity_undefined_with_windows(caplog):
     smoothed, _ = smooth_sensitivity(WL, raw, header, knots=knots, skip_windows=[(6290.0, 6390.0)])
     assert numpy.all(numpy.isfinite(smoothed))
     assert "repeating without them" in caplog.text
+
+
+def saturate(raw, start, stop):
+    """The raw sensitivity with the star saturated in some pixels, and their mask"""
+    saturated = numpy.zeros(NPIX, dtype=bool)
+    saturated[start:stop] = True
+    return numpy.where(saturated, 0.7 * raw, raw), saturated
+
+
+def test_exclude_saturated_none():
+    """Without saturation, nothing changes"""
+    raw, header = raw_sensitivity()
+    lost = exclude_saturated(header, WL, numpy.zeros(NPIX, dtype=bool), sigma=20)
+    assert not lost.any()
+    assert header["SATLOST"] == 0.0
+    assert (header["PIXLIMF1"], header["PIXLIMF2"]) == (101, NPIX - 100)
+    assert check_qc_sensitivity(header) == QC.GOOD
+    # the sensitivities made before
+    assert check_qc_sensitivity(fits.Header()) == QC.GOOD
+
+
+def test_smooth_sensitivity_saturated():
+    """The saturated pixels, and those that they contaminate with the broadening, are interpolated"""
+    raw, header = raw_sensitivity()
+    raw, saturated = saturate(raw, 900, 1000)
+    lost = exclude_saturated(header, WL, saturated, sigma=20)
+    # 5 % of a Gaussian is beyond 1.645 sigma
+    first, last = numpy.flatnonzero(lost)[[0, -1]]
+    assert (first, last) == (pytest.approx(900 - 33, abs=1), pytest.approx(999 + 33, abs=1))
+    assert header["SATLOST"] == pytest.approx(166 / 1800, abs=2e-3)
+    assert (header["PIXLIMF1"], header["PIXLIMF2"]) == (101, NPIX - 100)
+    assert check_qc_sensitivity(header) == QC.PARTIAL
+    smoothed, _ = smooth_sensitivity(WL, raw, header, lost=lost)
+    region = slice(100, NPIX - 100)
+    assert numpy.allclose(smoothed[region], true_sensitivity()[region], rtol=1e-6)
+    wrong, _ = smooth_sensitivity(WL, raw, header)
+    assert numpy.max(numpy.abs(wrong[region] / true_sensitivity()[region] - 1)) > 0.1
+
+
+@pytest.mark.parametrize("sigma, nlost", [(0, 2), (20, 0)])
+def test_exclude_saturated_isolated(sigma, nlost):
+    """Two isolated pixels are diluted by the broadening"""
+    raw, header = raw_sensitivity()
+    _, saturated = saturate(raw, 900, 902)
+    lost = exclude_saturated(header, WL, saturated, sigma=sigma)
+    assert numpy.count_nonzero(lost) == nlost
+    assert check_qc_sensitivity(header) == QC.GOOD
+
+
+def test_smooth_sensitivity_saturated_knots(caplog):
+    """The knots without data are removed, and the saturated pixels are not used if the windows are ignored"""
+    raw, header = raw_sensitivity()
+    raw, saturated = saturate(raw, 900, 1200)
+    lost = exclude_saturated(header, WL, saturated)
+    knots = [6200.0, 6460.0, 6500.0, 6540.0, 6580.0, 6800.0]
+    smoothed, used = smooth_sensitivity(WL, raw, header, knots=knots, lost=lost, skip_windows=[(6000.0, 6990.0)])
+    assert "they are ignored" in caplog.text
+    assert "knots of the smoothing removed" in caplog.text
+    assert 6200.0 in used and 6500.0 not in used
+    region = slice(100, NPIX - 100)
+    assert numpy.allclose(smoothed[region], true_sensitivity()[region], rtol=1e-6)
+
+
+@pytest.mark.parametrize("start, stop", [(90, 200), (140, 200)])
+def test_exclude_saturated_border(start, stop):
+    """At the border, the region of valid flux is cut, with the few good pixels before the saturated ones"""
+    raw, header = raw_sensitivity()
+    raw, saturated = saturate(raw, start, stop)
+    lost = exclude_saturated(header, WL, saturated)
+    assert (header["PIXLIMF1"], header["PIXLIMF2"]) == (201, NPIX - 100)
+    assert header["WAVLIMF1"] == pytest.approx(WL[200])
+    assert header["SATLOST"] == pytest.approx(100 / 1800, abs=1e-4)
+    smoothed, _ = smooth_sensitivity(WL, raw, header, lost=lost)
+    region = slice(200, NPIX - 100)
+    assert numpy.allclose(smoothed[region], true_sensitivity()[region], rtol=1e-6)
+
+
+def test_exclude_saturated_border_red():
+    raw, header = raw_sensitivity()
+    _, saturated = saturate(raw, NPIX - 200, NPIX - 130)
+    exclude_saturated(header, WL, saturated)
+    assert (header["PIXLIMF1"], header["PIXLIMF2"]) == (101, NPIX - 200)
+    assert header["WAVLIMF2"] == pytest.approx(WL[NPIX - 201])
+
+
+@pytest.mark.parametrize("start, stop", [(500, 1000), (0, NPIX)])
+def test_exclude_saturated_too_many(start, stop, caplog):
+    """Too many saturated pixels: they are not skipped and the sensitivity is BAD"""
+    raw, header = raw_sensitivity()
+    raw, saturated = saturate(raw, start, stop)
+    lost = exclude_saturated(header, WL, saturated)
+    assert not lost.any()
+    assert (header["PIXLIMF1"], header["PIXLIMF2"]) == (101, NPIX - 100)
+    assert check_qc_sensitivity(header) == QC.BAD
+    assert "the sensitivity is wrong" in caplog.text
 
 
 def test_windows_check():

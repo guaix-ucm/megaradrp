@@ -71,6 +71,7 @@ def test_fix_missing_fiber_coverage_and_mask(lcb_fiber_header, nearby):
     mask[nearby[0] - 1, 5] = 1
     rss.append(fits.ImageHDU(wlmap, name="WLMAP"))
     rss.append(fits.ImageHDU(mask, name="FLATMASK"))
+    rss.append(fits.ImageHDU(128 * (mask == 4).astype("int16"), name="PIXMASK"))
 
     result = fix_missing_fiber(rss, MISSING)
     expected = np.zeros(nwl, dtype="int16")
@@ -80,6 +81,7 @@ def test_fix_missing_fiber_coverage_and_mask(lcb_fiber_header, nearby):
     assert row[5] == 1
     assert row[10] == 4
     assert np.count_nonzero(row) == 2
+    assert np.flatnonzero(result["PIXMASK"].data[MISSING - 1] == 128).tolist() == [10]
 
 
 @pytest.mark.parametrize("ipa", [0.0, 30.0, 200.0])

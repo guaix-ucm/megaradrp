@@ -5,11 +5,14 @@ from astropy.io import fits
 import numpy
 import pytest
 from numina.exceptions import RecipeError
+from numina.types.qc import QC
 
 import megaradrp.recipes.scientific.base as base
 from megaradrp.datamodel import create_default_fiber_header
 from megaradrp.instrument.focalplane import FocalPlaneConf
+from megaradrp.processing.pixmask import pixmask_hdu
 from megaradrp.recipes.calibration.lcbstdstar import LCBStandardRecipe
+from megaradrp.recipes.calibration.mosstdstar import MOSStandardRecipe
 from megaradrp.testing.create_image import create_rss
 
 NWL = 4300
@@ -161,3 +164,47 @@ def test_lcb_standard_intermediate(recipe, tmp_path, monkeypatch):
     recipe.run(make_input())
     assert (tmp_path / "smoothed.png").read_bytes()[:4] == b"\x89PNG"
     assert plt.get_fignums() == before
+
+
+@pytest.mark.parametrize("recipe_class, nfibers", [(LCBStandardRecipe, 37), (MOSStandardRecipe, 7)])
+@pytest.mark.parametrize(
+    "columns, in_star, quality",
+    [
+        (slice(2000, 2300), True, QC.PARTIAL),
+        (slice(1000, 3000), True, QC.BAD),
+        # only a fiber far from the star is saturated
+        (slice(1000, 3000), False, QC.GOOD),
+    ],
+)
+def test_standard_saturated(monkeypatch, lcb, recipe_class, nfibers, columns, in_star, quality):
+    """The wavelengths where the star is saturated are not used in the smoothed sensitivity"""
+    _, fp_conf, center = lcb
+    rss = star_rss(lcb)
+    far = max(fp_conf.connected_fibers(), key=lambda f: (f.x - center.x) ** 2 + (f.y - center.y) ** 2)
+    row = (center if in_star else far).fibid - 1
+    mask = numpy.zeros(rss[0].data.shape, dtype="int16")
+    mask[row, columns] = 128
+    if in_star:
+        # half of the flux is lost
+        rss[0].data[row, columns] *= 0.5
+    rss.append(pixmask_hdu(mask))
+    reduced2d = fits.HDUList([fits.PrimaryHDU(numpy.zeros((10, 10)))])
+    monkeypatch.setattr(base.ImageRecipe, "base_run", lambda self, rinput: (reduced2d, rss))
+    recipe = recipe_class()
+    rinput = make_input(position=(center.x, center.y))
+    result = recipe.run_qc(rinput, recipe.run(rinput))
+
+    assert len(result.fiber_ids) == nfibers
+    assert result.qc == quality
+    master = result.master_sensitivity.open()[0]
+    region = flux_valid(master.header)
+    # 7 fibers have less flux than 37
+    error = numpy.ptp(master.data[region] / sensitivity()[region])
+    if quality is QC.BAD:
+        assert master.header["SATLOST"] > 0.4
+        assert error > 0.05
+    else:
+        assert master.header["SATLOST"] == pytest.approx(300 / 4000 if in_star else 0.0, abs=5e-3)
+        assert error < 5e-3
+    # the flags are in the products
+    assert (result.final_rss.open()["PIXMASK"].data[row, columns] == 128).all()

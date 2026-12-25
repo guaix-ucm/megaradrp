@@ -26,8 +26,9 @@ The order 3 gives a quadratic interpolation, its coefficients are the
 solution of a linear system (:func:`hexspline3_coefficients`).
 
 The extensions of the RSS with a value per fiber and wavelength, the
-spectral coverage (WLMAP) and the mask of the fiber flat (FLATMASK), are
-converted to the geometry of the cube (:func:`flagged_cube`).
+spectral coverage (WLMAP), the mask of the fiber flat (FLATMASK) and the
+mask of the pixels (PIXMASK), are converted to the geometry of the cube
+(:func:`flagged_cube`).
 
 The command line tool ``megaradrp-cube`` (:func:`main`) converts a RSS
 file in a cube file.
@@ -51,6 +52,7 @@ from megaradrp.instrument.focalplane import FocalPlaneConf
 # from megaradrp.datamodel import MegaraDataModel
 from megaradrp.core.utils import atleast_2d_last
 from megaradrp.processing.fiberflat import FLAT_MASK_EXTNAME, ZERO_ORDER_MASK_EXTNAME
+from megaradrp.processing.pixmask import PIXMASK_EXTNAME, bits_set
 import megaradrp.processing.fixrss as fixrss
 import megaradrp.processing.hexgrid as hg
 import megaradrp.processing.hexspline as hspline
@@ -63,8 +65,9 @@ HEX_SCALE = cons.SPAXEL_SCALE.to(u.arcsec, GTC_PLATESCALE).value
 
 # extension with the spectral coverage of each fiber, > 0 where the fiber has data
 WLMAP_EXTNAME = "WLMAP"
-# extensions with the bit mask of the fiber flat (ZOMASK in the fiber flats made before FLATMASK)
-MASK_EXTNAMES = (FLAT_MASK_EXTNAME, ZERO_ORDER_MASK_EXTNAME)
+# extensions with the bit mask of the fiber flat (ZOMASK in the fiber flats made before FLATMASK) and
+# with the quality of the pixels, and the type of the mask of the cube
+MASK_EXTNAMES = {FLAT_MASK_EXTNAME: "uint8", ZERO_ORDER_MASK_EXTNAME: "uint8", PIXMASK_EXTNAME: "int16"}
 # a pixel of the cube is flagged if the fibers flagged contribute more than this fraction of its value
 MASK_THRESHOLD = 0.01
 # keywords of the WCS of the cube, copied to the extensions converted to the geometry of the cube
@@ -415,9 +418,9 @@ def create_cube_from_rss(rss, p=1, target_scale_arcsec=1.0, conserve_flux=True, 
     - WLMAP, the spectral coverage, is 1 in the pixels of the cube where
       the fibers without data contribute at most `mask_threshold` of the
       value, inside the field of view, and 0 elsewhere.
-    - FLATMASK (or ZOMASK), the mask of the fiber flat, has in each pixel
-      of the cube the bits of the fibers that contribute more than
-      `mask_threshold` of its value.
+    - FLATMASK (or ZOMASK), the mask of the fiber flat, and PIXMASK, the
+      mask of the pixels, have in each pixel of the cube the bits of the
+      fibers that contribute more than `mask_threshold` of its value.
 
     Parameters
     ----------
@@ -485,14 +488,13 @@ def create_cube_from_rss(rss, p=1, target_scale_arcsec=1.0, conserve_flux=True, 
         hdu = _cube_extension(covered.astype("uint8"), wlmap.header, cube[0].header, WLMAP_EXTNAME)
         hdu.header["COMMENT"] = "1 in the pixels of the cube with data from all their fibers"
         cube[WLMAP_EXTNAME] = hdu
-    for extname in MASK_EXTNAMES:
+    for extname, dtype in MASK_EXTNAMES.items():
         if extname not in rss:
             continue
         mask = rss[extname].data
-        result = np.zeros(result_arr.shape, dtype="uint8")
-        for bit in (1 << k for k in range(8)):
-            if np.any(mask & bit):
-                result[flagged_cube(mask & bit, fiberconf, **kwds)] |= bit
+        result = np.zeros(result_arr.shape, dtype=dtype)
+        for bit in bits_set(mask):
+            result[flagged_cube(mask & bit, fiberconf, **kwds)] |= bit
         cube[extname] = _cube_extension(result, rss[extname].header, cube[0].header, extname)
 
     # done

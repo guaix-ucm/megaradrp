@@ -21,6 +21,8 @@ import astropy.io.fits as fits
 import numina.array.trace.extract as extract
 import numina.processing
 
+from megaradrp.processing.pixmask import PIXMASK_EXTNAME, extract_pixmask, pixmask_hdu
+
 _logger = logging.getLogger(__name__)
 
 # temperature difference (K) between an image and a model map with a tail above which the tail may differ
@@ -202,7 +204,12 @@ extract_simple_rss2 = extract.extract_simple_rss
 
 
 class ApertureExtractor(numina.processing.Corrector):
-    """A Node that extracts apertures."""
+    """A Node that extracts apertures.
+
+    If the image has the extension ``PIXMASK``, the result has the mask of the
+    fibers, see :mod:`megaradrp.processing.pixmask`. The other extensions,
+    except ``FIBERS``, are dropped.
+    """
 
     def __init__(self, trace_repr, datamodel=None, dtype="float32", processes=0, offset=None):
 
@@ -270,4 +277,6 @@ class ApertureExtractor(numina.processing.Corrector):
             fibers_ext_headers[key] = (aper.stop, "[pix] End of trace")
 
         newimg = fits.HDUList([img[0], fibers_ext])
+        if PIXMASK_EXTNAME in img:
+            newimg.append(pixmask_hdu(extract_pixmask(img[PIXMASK_EXTNAME].data, self.trace_repr)))
         return newimg

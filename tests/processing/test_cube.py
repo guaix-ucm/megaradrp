@@ -25,6 +25,7 @@ from megaradrp.processing.cube import (
 )
 from megaradrp.processing.hexgrid import HA_HEX, hexgrid_extremes
 from megaradrp.processing.hexspline import HEXSPLINE3_LATTICE
+from megaradrp.processing.pixmask import pixmask_hdu
 from megaradrp.processing.wavecalibration import header_add_barycentric_correction
 from megaradrp.processing.wcs import compute_pa_from_ipa
 from megaradrp.testing.create_header import create_sky_header2, create_spec_header2
@@ -353,6 +354,21 @@ def test_create_cube_from_rss_extensions(fiber_header, focal_plane):
     assert 0 < np.count_nonzero(flatmask[1]) < 10
     assert np.all(flatmask[2][fov] == 4)
     assert not flatmask[[0, 3]].any()
+
+
+def test_create_cube_from_rss_pixmask(fiber_header, focal_plane):
+    """The flags of PIXMASK are kept in the cube, also those that do not fit in 8 bits"""
+    rss = make_rss(np.ones((623, 3)), fiber_header)
+    mask = np.zeros((623, 3), dtype="int16")
+    mask[310, 1] = 128 | 256
+    rss.append(pixmask_hdu(mask))
+    cube = create_cube_from_rss(rss, target_scale_arcsec=0.7)
+    pixmask = cube["PIXMASK"].data
+    assert pixmask.dtype == np.int16
+    row, col = spaxel_of_fiber(focal_plane, 311, 0.7)
+    assert pixmask[1, row, col] == 384
+    assert set(np.unique(pixmask)) == {0, 384}
+    assert not pixmask[[0, 2]].any()
 
 
 def test_sub_wcs():

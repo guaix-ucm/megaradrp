@@ -30,6 +30,7 @@ from numina.processing import Corrector
 from numina.array.interpolation import SteffenInterpolator
 
 from megaradrp.instrument import WLCALIB_PARAMS
+from megaradrp.processing.pixmask import PIXMASK_EXTNAME, resample_pixmask
 
 _logger = logging.getLogger(__name__)
 
@@ -209,6 +210,15 @@ def calibrate_wl_rss(rss, solutionwl, npix, targetwcs, dtype="float32", span=0, 
     rss_map = fits.ImageHDU(data=map_data, name="WLMAP")
 
     rss.append(rss_map)
+
+    if PIXMASK_EXTNAME in rss:
+        pixmask = rss[PIXMASK_EXTNAME]
+        flags = resample_pixmask(
+            pixmask.data, npix, lambda arr: resample_rss_flux(arr, solutionwl, npix, re_wcs, span=span, fill=0)[0]
+        )
+        # only in the coverage of the fibers
+        flags[map_data == 0] = 0
+        pixmask.data = flags
     return rss
 
 

@@ -3,6 +3,7 @@ import types
 from astropy.io import fits
 import numpy
 import pytest
+from numina.array.dqflags import DQFlag
 from numina.core import DataFrame
 from numina.util.node import Node
 
@@ -116,28 +117,22 @@ def test_lcb_image_extinction(recipe, sky_row):
     assert numpy.allclose(result.sky_rss.open()[0].data[sky_row], SKY)
 
 
-def test_base_run(monkeypatch):
-    """The 2D reduction and the 1D reduction, with their intermediate results"""
-    recipe = LCBImageRecipe()
-    calls = []
-    img2d = fits.HDUList([fits.PrimaryHDU(numpy.ones((10, 10)))])
-    rss = fits.HDUList([fits.PrimaryHDU(numpy.ones((623, NWL)))])
+class Identity(Node):
+    """A flow that does not change the image"""
 
-    def combination(rinput, flow, method, method_kwargs):
-        calls.append(("combination", method.__name__, method_kwargs))
-        return img2d
+    def run(self, img):
+        return img
 
-    def reduction_1d(img, tracemap, wlcalib, fiberflat, twflat, offset):
-        calls.append(("reduction_1d", tracemap, wlcalib, fiberflat, twflat, offset))
-        return rss
 
-    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: "flow")
-    monkeypatch.setattr(base, "basic_processing_with_combination", combination)
-    monkeypatch.setattr(recipe, "run_reduction_1d", reduction_1d)
-    monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: calls.append(("save", name)))
+IDENTITY = Identity()
+# the first flow is applied to each image, the second one to the combination
+FLOWS = [IDENTITY, "flow2"]
 
-    rinput = types.SimpleNamespace(
-        obresult=types.SimpleNamespace(configuration=None),
+
+def make_base_input(**kwds):
+    configuration = types.SimpleNamespace(get_property=lambda name: {"gain": {"SLOW": [1.76, 1.63]}})
+    values = dict(
+        obresult=types.SimpleNamespace(configuration=configuration, frames=["frame1", "frame2", "frame3"]),
         method="mean",
         method_kwargs={},
         master_apertures="traces",
@@ -147,7 +142,57 @@ def test_base_run(monkeypatch):
         extraction_offset=[0.5],
         halo_correction=False,
     )
-    reduced2d, reduced_rss = recipe.base_run(rinput)
+    values.update(kwds)
+    return types.SimpleNamespace(**values)
+
+
+def make_frame(saturated=()):
+    """An image in ADU, with the pixels in the list `saturated`"""
+    data = numpy.ones((10, 10), dtype="float32")
+    for pixel in saturated:
+        data[pixel] = 60000.0
+    return fits.HDUList([fits.PrimaryHDU(data, header=fits.Header({"RSPEED": "SLOW", "UUID": "frame"}))])
+
+
+def combine_frames(*frames):
+    """Replace the combination, `frames` are processed with the first flow and the first one is the result"""
+
+    def combination(rinput, flows, method, method_kwargs):
+        assert flows[1:] == FLOWS[1:]
+        return [flows[0](frame) for frame in frames][0]
+
+    return combination
+
+
+def empty_rss():
+    hdu = fits.PrimaryHDU(numpy.ones((623, NWL)))
+    hdu.header.update({"CRPIX1": 1, "CRVAL1": 4000.0, "CDELT1": 2.0, "SATNPIX": 0, "SATNIMG": 0})
+    return fits.HDUList([hdu])
+
+
+def test_base_run(monkeypatch):
+    """The 2D reduction and the 1D reduction, with their intermediate results"""
+    recipe = LCBImageRecipe()
+    calls = []
+    img2d = make_frame()
+    rss = empty_rss()
+
+    def combination(rinput, flows, method, method_kwargs):
+        calls.append(("combination", method.__name__, method_kwargs))
+        return combine_frames(img2d)(rinput, flows, method, method_kwargs)
+
+    def reduction_1d(img, tracemap, wlcalib, fiberflat, twflat, offset):
+        calls.append(("reduction_1d", tracemap, wlcalib, fiberflat, twflat, offset))
+        # the mask of the pixels goes to the extraction
+        assert not img["PIXMASK"].data.any()
+        return rss
+
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: FLOWS)
+    monkeypatch.setattr(base, "basic_processing_with_combination", combination)
+    monkeypatch.setattr(recipe, "run_reduction_1d", reduction_1d)
+    monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: calls.append(("save", name)))
+
+    reduced2d, reduced_rss = recipe.base_run(make_base_input())
 
     assert calls == [
         ("combination", "mean", {}),
@@ -158,38 +203,57 @@ def test_base_run(monkeypatch):
     # the 2D image is a copy, with the headers of the recipe
     assert reduced2d is not img2d
     assert "NUMXVER" in reduced2d[0].header
+    assert "PIXMASK" not in reduced2d
     assert reduced_rss is rss
+    # nothing is saturated
+    assert (reduced2d[0].header["SATNPIX"], reduced2d[0].header["SATNIMG"]) == (0, 0)
+    assert reduced_rss[0].header["SATNFIB"] == 0
+
+
+@pytest.mark.parametrize("method, expected", [("median", [(2, 3)]), ("mean", [(2, 3), (7, 1)])])
+def test_base_run_saturation(monkeypatch, method, expected):
+    """The pixels saturated in the combination are flagged in the image that is extracted"""
+    recipe = LCBImageRecipe()
+    masks = []
+    frames = [make_frame(), make_frame([(2, 3), (7, 1)]), make_frame([(2, 3)])]
+
+    def reduction_1d(img, *args, offset):
+        masks.append(img["PIXMASK"].data)
+        rss = empty_rss()
+        rss[0].header["SATNPIX"] = img[0].header["SATNPIX"]
+        rss[0].header["SATNIMG"] = img[0].header["SATNIMG"]
+        return rss
+
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: FLOWS)
+    monkeypatch.setattr(base, "basic_processing_with_combination", combine_frames(*frames))
+    monkeypatch.setattr(recipe, "run_reduction_1d", reduction_1d)
+    monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: None)
+
+    reduced2d, _ = recipe.base_run(make_base_input(method=method))
+    (mask,) = masks
+    assert [tuple(pixel) for pixel in numpy.argwhere(mask == DQFlag.SATURATED).tolist()] == expected
+    assert numpy.count_nonzero(mask) == len(expected)
+    assert reduced2d[0].header["SATNPIX"] == len(expected)
 
 
 def test_base_run_auto_offset(monkeypatch):
     """With extraction_offset "auto", the measured offset is used and recorded in the HISTORY"""
     recipe = LCBImageRecipe()
     offsets = []
-    img2d = fits.HDUList([fits.PrimaryHDU(numpy.ones((10, 10)))])
-    rss = fits.HDUList([fits.PrimaryHDU(numpy.ones((623, NWL)))])
 
     def resolve(rinput, trace_repr, flow=None):
-        assert (rinput.extraction_offset, trace_repr, flow) == ("auto", "traces", "flow")
+        assert (rinput.extraction_offset, trace_repr) == ("auto", "traces")
+        # without the counter of saturated pixels, the images are not counted twice
+        assert flow is FLOWS
         return [-2.1, 1e-4], ["Extraction offset measured: [-2.1000, 0.0001]"]
 
-    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: "flow")
-    monkeypatch.setattr(base, "basic_processing_with_combination", lambda *args, **kwds: img2d)
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: FLOWS)
+    monkeypatch.setattr(base, "basic_processing_with_combination", combine_frames(make_frame()))
     monkeypatch.setattr(recipe, "resolve_extraction_offset", resolve)
-    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset: offsets.append(offset) or rss)
+    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset: offsets.append(offset) or empty_rss())
     monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: None)
 
-    rinput = types.SimpleNamespace(
-        obresult=types.SimpleNamespace(configuration=None),
-        method="mean",
-        method_kwargs={},
-        master_apertures="traces",
-        master_wlcalib="wlcalib",
-        master_fiberflat="fiberflat",
-        master_twilight=None,
-        extraction_offset="auto",
-        halo_correction=False,
-    )
-    _, reduced_rss = recipe.base_run(rinput)
+    _, reduced_rss = recipe.base_run(make_base_input(extraction_offset="auto"))
     assert offsets == [[-2.1, 1e-4]]
     assert "Extraction offset measured: [-2.1000, 0.0001]" in str(reduced_rss[0].header["HISTORY"])
 
@@ -198,31 +262,18 @@ def test_base_run_halo_correction(monkeypatch):
     """With halo_correction, the halo is removed from the 2D image before it is saved and extracted"""
     recipe = LCBImageRecipe()
     calls = []
-    img2d = fits.HDUList([fits.PrimaryHDU(numpy.ones((10, 10)))])
-    rss = fits.HDUList([fits.PrimaryHDU(numpy.ones((623, NWL)))])
 
     def correct(img, wlcalib, logger=None):
         calls.append(("halo", wlcalib))
         img[0].header["HALOAMP"] = 0.1
 
-    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: "flow")
-    monkeypatch.setattr(base, "basic_processing_with_combination", lambda *args, **kwds: img2d)
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: FLOWS)
+    monkeypatch.setattr(base, "basic_processing_with_combination", combine_frames(make_frame()))
     monkeypatch.setattr(base, "apply_halo_correction", correct)
-    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset: rss)
+    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset: empty_rss())
     monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: calls.append(("save", name)))
 
-    rinput = types.SimpleNamespace(
-        obresult=types.SimpleNamespace(configuration=None),
-        method="mean",
-        method_kwargs={},
-        master_apertures="traces",
-        master_wlcalib="wlcalib",
-        master_fiberflat="fiberflat",
-        master_twilight=None,
-        extraction_offset=[0.0],
-        halo_correction=True,
-    )
-    reduced2d, _ = recipe.base_run(rinput)
+    reduced2d, _ = recipe.base_run(make_base_input(extraction_offset=[0.0], halo_correction=True))
     assert calls[:2] == [("halo", "wlcalib"), ("save", "reduced_image.fits")]
     assert reduced2d[0].header["HALOAMP"] == 0.1
 

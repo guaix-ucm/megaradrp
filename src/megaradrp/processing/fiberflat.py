@@ -19,6 +19,8 @@ from astropy.io import fits
 import numpy
 from numina.processing import Corrector
 
+from megaradrp.processing.pixmask import PIXMASK_EXTNAME
+
 _logger = logging.getLogger(__name__)
 
 # name of the extension with the mask of the fiber flat, written by the fiber flat recipe: the
@@ -165,11 +167,13 @@ class Splitter(Corrector):
 
 
 class FlipLR(Corrector):
-    """Make a copy of its input"""
+    """Flip the image, and its extension PIXMASK, along the columns"""
 
     def __init__(self):
         super(FlipLR, self).__init__()
 
     def run(self, img):
         img[0].data = numpy.fliplr(img[0].data)
+        if PIXMASK_EXTNAME in img:
+            img[PIXMASK_EXTNAME].data = numpy.fliplr(img[PIXMASK_EXTNAME].data)
         return img
