@@ -165,7 +165,9 @@ def make_frame(saturated=()):
     data = numpy.ones((10, 10), dtype="float32")
     for pixel in saturated:
         data[pixel] = 60000.0
-    return fits.HDUList([fits.PrimaryHDU(data, header=fits.Header({"RSPEED": "SLOW", "UUID": "frame"}))])
+    return fits.HDUList(
+        [fits.PrimaryHDU(data, header=fits.Header({"RSPEED": "SLOW", "UUID": "frame", "EXPTIME": 20.0}))]
+    )
 
 
 def combine_frames(*frames):
@@ -287,6 +289,47 @@ def test_base_run_meancr_auto(monkeypatch, caplog):
     assert reduced2d[0].header["SATNPIX"] == 0
     assert "Pixels with cosmic rays in each image: 0, 2, 1" in str(reduced2d[0].header["HISTORY"])
     assert "not used in the mean: 0, 2, 1" in caplog.text
+
+
+@pytest.mark.parametrize("nimages", [2, 3])
+def test_base_run_meancr_auto_not_reliable(monkeypatch, caplog, nimages):
+    """With too many pixels with cosmic rays, the reduction is the one of the median, with a warning"""
+    frames = [make_frame(), make_frame([(2, 3), (7, 1)]), make_frame([(2, 3)])][:nimages]
+    exptimes = []
+
+    def maximum(exptime):
+        exptimes.append(exptime)
+        return 1
+
+    def reduce(method):
+        recipe = LCBImageRecipe()
+        images = []
+
+        def reduction_1d(img, *args, offset):
+            images.append(img)
+            return empty_rss()
+
+        monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: [IDENTITY, IDENTITY])
+        monkeypatch.setattr(recipe, "run_reduction_1d", reduction_1d)
+        monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: None)
+        rinput = make_base_input(method=method)
+        rinput.obresult.frames = [OpenFrame(frame) for frame in frames]
+        recipe.base_run(rinput)
+        return images[0]
+
+    monkeypatch.setattr(base, "maximum_number", maximum)
+    expected = reduce("median")
+    assert "cosmic rays" not in caplog.text
+    img = reduce("meancr_auto")
+    assert exptimes == [20.0] * nimages
+    for name in [0, "VARIANCE", "MAP", "PIXMASK"]:
+        assert numpy.array_equal(img[name].data, expected[name].data)
+    assert img[0].header["SATNPIX"] == expected[0].header["SATNPIX"]
+    history = str(img[0].header["HISTORY"])
+    assert f"Combined {nimages} images using 'median'" in history
+    assert "Method meancr_auto not used, too many pixels in each image: 0, 2" in history
+    assert "too many pixels look like cosmic rays (0, 2" in caplog.text
+    assert ("does not remove their cosmic rays" in caplog.text) == (nimages == 2)
 
 
 @pytest.mark.parametrize("offset, expected", [([0.0], 1), ([-4.0], 0)])

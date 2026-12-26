@@ -1,7 +1,12 @@
 import numpy
 import pytest
 
-from megaradrp.processing.cosmicrays import CosmicRayMean, find_cosmic_rays, row_scales
+from megaradrp.processing.cosmicrays import (
+    CosmicRayMean,
+    find_cosmic_rays,
+    maximum_number,
+    row_scales,
+)
 
 GAINS = (1.76, 1.63)
 SHAPE = (60, 400)
@@ -31,7 +36,8 @@ def adu(images):
 
 
 def masks_of(images):
-    return find_cosmic_rays(images / row_scales(images))
+    scales, level = row_scales(images)
+    return find_cosmic_rays(images / scales, scales, level)
 
 
 def test_no_cosmic_rays():
@@ -81,6 +87,16 @@ def test_changes_of_flux():
     assert mean[45, 100] * GAINS[1] == pytest.approx(expected[45, 100], rel=0.05)
 
 
+@pytest.mark.parametrize("nimages", [3, 5])
+def test_noise_of_faint_images(nimages):
+    """The noise of a fiber with little light in one of the images is not taken as cosmic rays of the others"""
+    factors = [(0.02, 0.1, 0.004)] + [(1.0, 1.0, 1.0)] * (nimages - 1)
+    images = make_images(nimages, factors=factors)
+    assert masks_of(images).sum() <= 2
+    images[1, 45, 100] += 30000
+    assert masks_of(images)[1, 45, 100]
+
+
 def test_changes_of_a_line():
     """A line that changes more than the continuum, or that moves"""
     images = make_images(levels=(100, 50, 200), line=3000.0, line_factors=[1.0, 1.1, 1.6])
@@ -118,6 +134,26 @@ def test_one_image():
     assert result[0] == pytest.approx(adu([image])[0], rel=1e-5)
     assert combine.counts == [0]
     assert not combine.repaired.any()
+
+
+def test_maximum_number():
+    assert maximum_number(0) == 2500
+    assert maximum_number(1200) == 116500
+
+
+@pytest.mark.parametrize("limits, reliable", [(None, True), ([9, 0, 0], True), ([8, 9, 9], False)])
+def test_limits(limits, reliable):
+    """With too many pixels in an image, the result is the median"""
+    images = numpy.full((3,) + SHAPE, 100, dtype="float32")
+    images[0, 5:8, 50:53] += 3000
+    images[1] += 3
+    combine = CosmicRayMean(*GAINS, limits=limits)
+    result = combine(adu(images))
+    assert combine.counts == [9, 0, 0]
+    assert combine.reliable == reliable
+    assert numpy.allclose(result[0], numpy.median(adu(images), axis=0)) != reliable
+    assert combine.__name__ == ("meancr_auto" if reliable else "median")
+    assert (combine.repaired is None) != reliable
 
 
 def test_blocks(monkeypatch):

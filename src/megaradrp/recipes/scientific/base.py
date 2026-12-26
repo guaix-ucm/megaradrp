@@ -22,7 +22,7 @@ from megaradrp.core.recipe import MegaraBaseRecipe
 import megaradrp.requirements as reqs
 
 from megaradrp.processing.aperture import ApertureExtractor, shift_traces
-from megaradrp.processing.cosmicrays import METHOD_NAME, CosmicRayMean
+from megaradrp.processing.cosmicrays import METHOD_NAME, CosmicRayMean, maximum_number
 from megaradrp.processing.wavecalibration import WavelengthCalibrator
 from megaradrp.processing.fiberflat import FlipLR, FiberFlatCorrector
 from megaradrp.processing.trimover import image_gains
@@ -46,7 +46,8 @@ class ImageRecipe(MegaraBaseRecipe):
 
     By default the images are combined with the median. With ``method: meancr_auto``
     they are combined with the mean, which has less noise, without the cosmic rays
-    of each image, see :mod:`megaradrp.processing.cosmicrays`.
+    of each image, see :mod:`megaradrp.processing.cosmicrays`. If too many pixels of an
+    image look like cosmic rays, there is a warning and the median is used.
     """
 
     # Requirements
@@ -82,9 +83,12 @@ class ImageRecipe(MegaraBaseRecipe):
         flow1 = self.init_filters(rinput, rinput.obresult.configuration)
         detconf = rinput.obresult.configuration.get_property("detector.scan")
         if rinput.method == METHOD_NAME:
-            with rinput.obresult.frames[0].open() as first:
-                _, gain1, gain2 = image_gains(first, detconf)
-            fmethod = CosmicRayMean(gain1, gain2)
+            limits = []
+            for frame in rinput.obresult.frames:
+                with frame.open() as hdul:
+                    _, gain1, gain2 = image_gains(hdul, detconf)
+                    limits.append(maximum_number(hdul[0].header["EXPTIME"]))
+            fmethod = CosmicRayMean(gain1, gain2, limits=limits)
         else:
             fmethod = getattr(combine, rinput.method)
 
@@ -96,10 +100,12 @@ class ImageRecipe(MegaraBaseRecipe):
         hdr = img[0].header
         self.set_base_headers(hdr)
         if isinstance(fmethod, CosmicRayMean):
-            saturated, cosmic = fmethod.saturated, fmethod.repaired
             self.report_cosmic_rays(hdr, fmethod)
+        if isinstance(fmethod, CosmicRayMean) and fmethod.reliable:
+            saturated, cosmic = fmethod.saturated, fmethod.repaired
         else:
-            saturated, cosmic = counter.combined_mask(rinput.method), False
+            # the name of the method that was used
+            saturated, cosmic = counter.combined_mask(fmethod.__name__), False
         counter.write_keywords(hdr, saturated)
         if rinput.halo_correction:
             apply_halo_correction(img, rinput.master_wlcalib, logger=self.logger)
@@ -136,6 +142,19 @@ class ImageRecipe(MegaraBaseRecipe):
             self.logger.warning("the cosmic rays can not be found with only one image")
             return
         text = ", ".join(str(count) for count in crmean.counts)
+        if not crmean.reliable:
+            limits = ", ".join(f"{limit:.0f}" for limit in crmean.limits)
+            self.logger.warning(
+                "too many pixels look like cosmic rays (%s in each image, the maximum is %s): the images are not "
+                "equivalent, they are combined with the median instead of '%s'",
+                text,
+                limits,
+                METHOD_NAME,
+            )
+            if len(crmean.counts) == 2:
+                self.logger.warning("the median of two images does not remove their cosmic rays")
+            hdr.add_history(f"Method {METHOD_NAME} not used, too many pixels in each image: {text}")
+            return
         self.logger.info("pixels with cosmic rays in each image, not used in the mean: %s", text)
         hdr.add_history(f"Pixels with cosmic rays in each image: {text}")
 
