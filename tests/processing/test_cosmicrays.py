@@ -3,6 +3,7 @@ import pytest
 
 from megaradrp.processing.cosmicrays import (
     CosmicRayMean,
+    cosmic_ray_masks,
     find_cosmic_rays,
     maximum_number,
     row_scales,
@@ -163,3 +164,21 @@ def test_blocks(monkeypatch):
     expected = CosmicRayMean(*GAINS)(adu(images))
     monkeypatch.setattr("megaradrp.processing.cosmicrays.BLOCK_ROWS", 30)
     assert numpy.array_equal(CosmicRayMean(*GAINS)(adu(images)), expected)
+
+
+@pytest.mark.parametrize("nimages", [2, 3, 5])
+def test_cosmic_ray_masks(nimages):
+    """The masks without the combination are those of the combination"""
+    images = make_images(nimages)
+    images[0, 14:17, 100:102] += 5000
+    images[-1, 5:8, 50:53] += 3000
+    combine = CosmicRayMean(*GAINS)
+    _, _, number = combine(adu(images))
+    masks = cosmic_ray_masks(adu(images), *GAINS)
+    assert masks.sum(axis=(1, 2)).tolist() == combine.counts
+    assert numpy.array_equal(nimages - masks.sum(axis=0), number)
+
+
+def test_cosmic_ray_masks_one_image():
+    with pytest.raises(ValueError, match="at least two images"):
+        cosmic_ray_masks(adu(make_images(1)), *GAINS)

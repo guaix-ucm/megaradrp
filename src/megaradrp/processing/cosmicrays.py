@@ -41,6 +41,10 @@ The scientific and standard star recipes use it with ``method: meancr_auto``. Th
 other methods without cosmic rays (``meancr``, ``meancrt``, ``mediancr``) need the
 masks computed before by the recipe ``MegaraCrDetection``, with
 :mod:`numina.array.crmasks`.
+
+The cosmic rays belong to the raw image, so they can be found only once:
+:func:`cosmic_ray_masks` returns the mask of each image, without combining them.
+The script ``megaradrp-crmasks`` saves them (:mod:`megaradrp.tools.crmasks`).
 """
 
 import numpy
@@ -173,6 +177,55 @@ def find_cosmic_rays(images, scales, level, rnoise=READOUT_NOISE):
     return masks
 
 
+def _scaled_blocks(arrays, gain1, gain2):
+    """The images in blocks of rows, in electrons and scaled to the same level
+
+    For each block, it yields its rows; the scaled images, their scales and their mean
+    level, with :data:`HALF_BOX` rows more at each side, if they exist; and the rows
+    of the block in them.
+    """
+    nrows = arrays[0].shape[0]
+    gain = row_gains(nrows, gain1, gain2)
+    for start in range(0, nrows, BLOCK_ROWS):
+        stop = min(start + BLOCK_ROWS, nrows)
+        first, last = max(start - HALF_BOX, 0), min(stop + HALF_BOX, nrows)
+        images = numpy.stack([array[first:last] for array in arrays]).astype("float32") * gain[first:last]
+        scales, level = row_scales(images)
+        images /= scales
+        yield slice(start, stop), images, scales, level, slice(start - first, stop - first)
+
+
+def row_gains(nrows, gain1, gain2):
+    """Gain of each row of a trimmed image, with shape (nrows, 1)"""
+    return numpy.where(numpy.arange(nrows) < nrows // 2, gain1, gain2).astype("float32")[:, numpy.newaxis]
+
+
+def cosmic_ray_masks(arrays, gain1, gain2, rnoise=READOUT_NOISE):
+    """Mask of the cosmic rays of each image, the same that :class:`CosmicRayMean` uses
+
+    Parameters
+    ----------
+    arrays : list of numpy.ndarray
+        At least two equivalent images, trimmed, over the bias and in ADU.
+    gain1, gain2 : float
+        Gains of the amplifiers 1 (lower half of the image) and 2 (upper
+        half), in electrons per ADU.
+    rnoise : float, optional
+        Readout noise, in electrons.
+
+    Returns
+    -------
+    numpy.ndarray of bool
+        Its shape is (nimages, nrows, ncols).
+    """
+    if len(arrays) < 2:
+        raise ValueError("at least two images are needed to find their cosmic rays")
+    masks = numpy.zeros((len(arrays),) + arrays[0].shape, dtype=bool)
+    for rows, images, scales, level, block in _scaled_blocks(arrays, gain1, gain2):
+        masks[:, rows] = find_cosmic_rays(images, scales, level, rnoise)[:, block]
+    return masks
+
+
 def typical_number(exptime):
     """Typical number of pixels with cosmic rays in an image of `exptime` seconds, see :data:`TYPICAL_PIXELS`"""
     zero, rate = TYPICAL_PIXELS
@@ -259,24 +312,16 @@ class CosmicRayMean:
 
     def __call__(self, arrays, dtype="float32"):
         shape = arrays[0].shape
-        nrows = shape[0]
         result = numpy.empty((3,) + shape, dtype=dtype)
         masks = numpy.zeros((len(arrays),) + shape, dtype=bool)
-        gain = numpy.where(numpy.arange(nrows) < nrows // 2, *self.gains).astype("float32")[:, numpy.newaxis]
-        for start in range(0, nrows, BLOCK_ROWS):
-            stop = min(start + BLOCK_ROWS, nrows)
-            # with the rows out of the block that are around its pixels
-            first, last = max(start - HALF_BOX, 0), min(stop + HALF_BOX, nrows)
-            block = slice(start - first, stop - first)
-            images = numpy.stack([array[first:last] for array in arrays]).astype("float32") * gain[first:last]
-            scales, level = row_scales(images)
-            images /= scales
+        gain = row_gains(shape[0], *self.gains)
+        for rows, images, scales, level, block in _scaled_blocks(arrays, *self.gains):
             if len(arrays) > 1:
-                masks[:, start:stop] = find_cosmic_rays(images, scales, level, self.rnoise)[:, block]
-            combined = masked_mean(images[:, block], scales[:, block], masks[:, start:stop])
-            result[0, start:stop] = combined[0] / gain[start:stop]
-            result[1, start:stop] = combined[1] / gain[start:stop] ** 2
-            result[2, start:stop] = combined[2]
+                masks[:, rows] = find_cosmic_rays(images, scales, level, self.rnoise)[:, block]
+            combined = masked_mean(images[:, block], scales[:, block], masks[:, rows])
+            result[0, rows] = combined[0] / gain[rows]
+            result[1, rows] = combined[1] / gain[rows] ** 2
+            result[2, rows] = combined[2]
         self.counts = numpy.count_nonzero(masks, axis=(1, 2)).tolist()
         if self.limits is not None:
             self.reliable = all(count <= limit for count, limit in zip(self.counts, self.limits, strict=True))

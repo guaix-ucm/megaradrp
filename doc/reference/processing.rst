@@ -42,6 +42,12 @@
 .. automodule:: megaradrp.processing.cosmicrays
    :members:
 
+:mod:`megaradrp.tools.crmasks` --- Masks of the cosmic rays of raw images
+-------------------------------------------------------------------------
+
+.. automodule:: megaradrp.tools.crmasks
+   :members:
+
 :mod:`megaradrp.processing.nonlinearity` --- Non-linearity of the detector
 --------------------------------------------------------------------------
 
