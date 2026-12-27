@@ -30,9 +30,17 @@ from megaradrp.processing.twilight import TwilightCorrector
 from megaradrp.processing.extractobj import compute_centroid, compute_dar
 from megaradrp.processing.halo import apply_halo_correction
 from megaradrp.processing.nonlinearity import report_loss
+from megaradrp.processing.objectlight import ObjectLight, report_light
 from megaradrp.processing.pixmask import pixmask_hdu
 from megaradrp.processing.saturation import SaturationCounter, report_saturation
 from megaradrp.processing.sky import subtract_sky, subtract_sky_rss
+
+#: Combination methods of the scientific and standard star recipes
+COMBINATION_METHODS = ["mean", "median", "sigmaclip", "mediancr", "meancrt", "meancr", "meancr2", METHOD_NAME]
+METHOD_DESCRIPTION = (
+    "Combination method. 'meancr_auto' is the mean without the cosmic rays of each image; "
+    "the other methods with 'cr' need 'crmasks'"
+)
 
 
 class ImageRecipe(MegaraBaseRecipe):
@@ -44,20 +52,19 @@ class ImageRecipe(MegaraBaseRecipe):
     The flux lost by the non-linearity of the detector is only estimated, see
     :mod:`megaradrp.processing.nonlinearity`.
 
-    By default the images are combined with the median. With ``method: meancr_auto``
-    they are combined with the mean, which has less noise, without the cosmic rays
-    of each image, see :mod:`megaradrp.processing.cosmicrays`. If too many pixels of an
-    image look like cosmic rays, there is a warning and the median is used.
+    By default the images are combined with the median. With ``method: meancr_auto``,
+    the default in the standard star recipes, they are combined with the mean, which
+    has less noise, without the cosmic rays of each image, see
+    :mod:`megaradrp.processing.cosmicrays`. If too many pixels of an image look like
+    cosmic rays, there is a warning and the median is used.
     """
+
+    #: Warn if the light changes between the images, see :mod:`megaradrp.processing.objectlight`
+    compare_light = False
 
     # Requirements
     obresult = ObservationResultRequirement()
-    method = Parameter(
-        "median",
-        description="Combination method. 'meancr_auto' is the mean without the cosmic rays of each image; "
-        "the other methods with 'cr' need 'crmasks'",
-        choices=["mean", "median", "sigmaclip", "mediancr", "meancrt", "meancr", "meancr2", METHOD_NAME],
-    )
+    method = Parameter("median", description=METHOD_DESCRIPTION, choices=COMBINATION_METHODS)
     method_kwargs = Parameter(dict(), description="Arguments for combination method", optional=True)
     master_bias = reqs.MasterBiasRequirement()
     master_dark = reqs.MasterDarkRequirement()
@@ -94,11 +101,17 @@ class ImageRecipe(MegaraBaseRecipe):
 
         # the saturated pixels are counted in each image, after the overscan and the trimming
         counter = SaturationCounter(detconf, datamodel=self.datamodel)
-        flows = [SerialFlow([flow1[0], counter])] + list(flow1[1:])
+        nodes = [flow1[0], counter]
+        if self.compare_light:
+            light = ObjectLight(detconf, datamodel=self.datamodel)
+            nodes.append(light)
+        flows = [SerialFlow(nodes)] + list(flow1[1:])
 
         img = basic_processing_with_combination(rinput, flows, method=fmethod, method_kwargs=rinput.method_kwargs)
         hdr = img[0].header
         self.set_base_headers(hdr)
+        if self.compare_light:
+            report_light(hdr, light.relative_light(), logger=self.logger)
         if isinstance(fmethod, CosmicRayMean):
             self.report_cosmic_rays(hdr, fmethod)
         if isinstance(fmethod, CosmicRayMean) and fmethod.reliable:
@@ -157,6 +170,12 @@ class ImageRecipe(MegaraBaseRecipe):
             return
         self.logger.info("pixels with cosmic rays in each image, not used in the mean: %s", text)
         hdr.add_history(f"Pixels with cosmic rays in each image: {text}")
+        if crmean.replaced:
+            self.logger.info(
+                "%d saturated pixels of the images not used in the mean, replaced with the other images",
+                crmean.replaced,
+            )
+            hdr.add_history(f"Saturated pixels of the images not used in the mean: {crmean.replaced}")
 
     def run_reduction_1d(self, img, tracemap, wlcalib, fiberflat, twflat=None, offset=None):
         # 1D, extraction, Wl calibration, Flat fielding

@@ -13,6 +13,8 @@ from megaradrp.instrument.focalplane import FocalPlaneConf
 from megaradrp.processing.pixmask import pixmask_hdu
 from megaradrp.recipes.calibration.lcbstdstar import LCBStandardRecipe
 from megaradrp.recipes.calibration.mosstdstar import MOSStandardRecipe
+from megaradrp.recipes.scientific.lcb import LCBImageRecipe
+from megaradrp.recipes.scientific.mos import MOSImageRecipe
 from megaradrp.testing.create_image import create_rss
 
 NWL = 4300
@@ -164,6 +166,22 @@ def test_lcb_standard_intermediate(recipe, tmp_path, monkeypatch):
     recipe.run(make_input())
     assert (tmp_path / "smoothed.png").read_bytes()[:4] == b"\x89PNG"
     assert plt.get_fignums() == before
+
+
+@pytest.mark.parametrize(
+    "recipe_class, method",
+    [
+        (LCBStandardRecipe, "meancr_auto"),
+        (MOSStandardRecipe, "meancr_auto"),
+        (LCBImageRecipe, "median"),
+        (MOSImageRecipe, "median"),
+    ],
+)
+def test_default_method(recipe_class, method):
+    """The standard stars are combined with the mean without cosmic rays, the other objects with the median"""
+    requirement = recipe_class.requirements()["method"]
+    assert requirement.default == method
+    assert requirement.choices == base.COMBINATION_METHODS
 
 
 @pytest.mark.parametrize("recipe_class, nfibers", [(LCBStandardRecipe, 37), (MOSStandardRecipe, 7)])

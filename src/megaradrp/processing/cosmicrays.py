@@ -25,6 +25,24 @@ the seeing and the pointing:
   other exposures to the pixels around it, and over the change expected by a
   shift of :data:`SHIFT` pixels.
 
+The saturated pixels of an exposure are not used either, if there is another one
+without saturation or cosmic rays in the pixel. All this is done in the images of the
+detector, before combining them and extracting the spectra.
+
+The exposure that saturates is the one with more light in the fiber. The mean of the
+others alone would be lower than the mean of all in the pixels around, a false step in
+the spectrum. So a saturated pixel takes the signal of the others multiplied by the
+ratio of light between the exposures, the same scale used to find the cosmic rays:
+
+- with a few saturated pixels, their running median is not saturated, and the scale is
+  the one measured there;
+- where the running median itself is saturated, in long saturated segments of the row,
+  the ratio can not be measured. It is interpolated along the row between the columns
+  at both sides, since it changes slowly with the column. Only this ratio is
+  interpolated, never the signal of the pixels;
+- if less than 5 % of the columns of the row can be used (:data:`MIN_GOOD_COLUMNS`),
+  the saturated pixels are used and flagged as ``SATURATED``.
+
 The cosmic rays are found also if they hit the same pixel in two of three
 exposures, or in half of them if there are more. The pixels whose value comes from
 only one exposure are flagged as ``COSMIC`` in the extension ``PIXMASK`` of the
@@ -37,10 +55,11 @@ its flux or a different level of the first rows read. The masks are not reliable
 the images are combined with the median, with a warning. It is rare, less than 0.5 %
 of the groups of images of the public archive.
 
-The scientific and standard star recipes use it with ``method: meancr_auto``. The
-other methods without cosmic rays (``meancr``, ``meancrt``, ``mediancr``) need the
-masks computed before by the recipe ``MegaraCrDetection``, with
-:mod:`numina.array.crmasks`.
+It is the default method of the standard star recipes: the median loses light of a
+star that moves between the exposures. The scientific recipes use it with
+``method: meancr_auto``. The other methods without cosmic rays (``meancr``,
+``meancrt``, ``mediancr``) need the masks computed before by the recipe
+``MegaraCrDetection``, with :mod:`numina.array.crmasks`.
 
 The cosmic rays belong to the raw image, so they can be found only once:
 :func:`cosmic_ray_masks` returns the mask of each image, without combining them.
@@ -51,7 +70,7 @@ import numpy
 from numina.array import combine
 from scipy.ndimage import binary_dilation, median_filter, uniform_filter1d
 
-from megaradrp.processing.saturation import saturated_pixels
+from megaradrp.processing.saturation import saturation_level
 
 #: Name of this combination method in the recipes
 METHOD_NAME = "meancr_auto"
@@ -75,6 +94,10 @@ TYPICAL_PIXELS = (1000.0, 38.0)
 MAX_TYPICAL_RATIO = 2.5
 # columns of the running median of the rows
 SCALE_COLUMNS = 101
+# columns of the running median measured, one of each SCALE_STEP
+SCALE_STEP = 4
+#: Minimum fraction of the columns of a row without saturation to interpolate its scales
+MIN_GOOD_COLUMNS = 0.05
 # signal added to the running medians, in electrons: without signal, the scale is 1
 SCALE_LEVEL = 10.0
 # half side of the box around a candidate
@@ -85,13 +108,17 @@ MIN_BOX_PIXELS = 6
 BLOCK_ROWS = 514
 
 
-def row_scales(images):
+def row_scales(images, limit=numpy.inf):
     """Level of each image along each row, relative to the mean of the images
 
     Parameters
     ----------
     images : numpy.ndarray
         Images in electrons, with shape (nimages, nrows, ncols).
+    limit : float or numpy.ndarray, optional
+        Signal of the saturated pixels, a number or with shape (nrows, 1). Where the
+        running median of any of the images is saturated, the scales are interpolated
+        along the row. The images are not changed.
 
     Returns
     -------
@@ -99,16 +126,26 @@ def row_scales(images):
         Its shape is the one of `images`, and its mean in the first axis is 1.
     level : numpy.ndarray
         Mean level of the images, in electrons, with shape (nrows, ncols).
+    measured : numpy.ndarray of bool
+        False in the rows without enough columns to interpolate the scales, with
+        shape (nrows,).
     """
-    step = 4
-    size = SCALE_COLUMNS // step
-    levels = numpy.empty_like(images)
-    for level, image in zip(levels, images):
-        smooth = uniform_filter1d(median_filter(image[:, ::step], size=(1, size)), 5, axis=1)
-        level[:] = numpy.repeat(smooth, step, axis=1)[:, : image.shape[1]]
-    levels = numpy.clip(levels, 0, None) + SCALE_LEVEL
+    size = SCALE_COLUMNS // SCALE_STEP
+    medians = numpy.stack([median_filter(image[:, ::SCALE_STEP], size=(1, size)) for image in images])
+    # a median under the limit does not change with the saturation of the pixels over it
+    bad = binary_dilation((medians >= limit).any(axis=0), structure=numpy.ones((1, 5)))
+    levels = numpy.clip(uniform_filter1d(medians, 5, axis=2), 0, None) + SCALE_LEVEL
     mean = levels.mean(axis=0)
-    return levels / mean, mean - SCALE_LEVEL
+    scales = levels / mean
+    measured = numpy.count_nonzero(bad, axis=1) <= (1 - MIN_GOOD_COLUMNS) * bad.shape[1]
+    columns = numpy.arange(bad.shape[1])
+    for row in numpy.flatnonzero(bad.any(axis=1) & measured):
+        good = ~bad[row]
+        for scale in scales[:, row]:
+            scale[~good] = numpy.interp(columns[~good], columns[good], scale[good])
+    ncols = images.shape[2]
+    scales = numpy.repeat(scales, SCALE_STEP, axis=2)[:, :, :ncols]
+    return scales, numpy.repeat(mean - SCALE_LEVEL, SCALE_STEP, axis=1)[:, :ncols], measured
 
 
 def _boxes(image, rows, cols):
@@ -177,27 +214,44 @@ def find_cosmic_rays(images, scales, level, rnoise=READOUT_NOISE):
     return masks
 
 
-def _scaled_blocks(arrays, gain1, gain2):
-    """The images in blocks of rows, in electrons and scaled to the same level
+def _masked_blocks(arrays, gain1, gain2, rnoise):
+    """The images in blocks of rows, in electrons and scaled to the same level, and their masks
 
-    For each block, it yields its rows; the scaled images, their scales and their mean
-    level, with :data:`HALF_BOX` rows more at each side, if they exist; and the rows
-    of the block in them.
+    For each block, it yields its rows; the scaled images and their scales; the masks
+    of the cosmic rays; the masks of the saturated pixels; and the rows where the
+    saturated pixels can be replaced with the other images.
     """
     nrows = arrays[0].shape[0]
     gain = row_gains(nrows, gain1, gain2)
+    limit = row_values(nrows, saturation_level(gain1), saturation_level(gain2))
     for start in range(0, nrows, BLOCK_ROWS):
         stop = min(start + BLOCK_ROWS, nrows)
         first, last = max(start - HALF_BOX, 0), min(stop + HALF_BOX, nrows)
         images = numpy.stack([array[first:last] for array in arrays]).astype("float32") * gain[first:last]
-        scales, level = row_scales(images)
+        saturated = images >= limit[first:last]
+        scales, level, measured = row_scales(images, limit[first:last])
         images /= scales
-        yield slice(start, stop), images, scales, level, slice(start - first, stop - first)
+        if len(images) > 1:
+            masks = find_cosmic_rays(images, scales, level, rnoise)
+            # the signal over other image where the star is saturated is not a cosmic ray
+            for idx in numpy.flatnonzero(saturated.any(axis=(1, 2))):
+                masks &= ~(saturated[idx] & (images[idx] < images))
+        else:
+            masks = numpy.zeros(images.shape, dtype=bool)
+        block = slice(start - first, stop - first)
+        yield (slice(start, stop),) + tuple(x[:, block] for x in (images, scales, masks, saturated)) + (
+            measured[block],
+        )
+
+
+def row_values(nrows, value1, value2):
+    """A value of each amplifier in the rows of a trimmed image, with shape (nrows, 1)"""
+    return numpy.where(numpy.arange(nrows) < nrows // 2, value1, value2).astype("float32")[:, numpy.newaxis]
 
 
 def row_gains(nrows, gain1, gain2):
     """Gain of each row of a trimmed image, with shape (nrows, 1)"""
-    return numpy.where(numpy.arange(nrows) < nrows // 2, gain1, gain2).astype("float32")[:, numpy.newaxis]
+    return row_values(nrows, gain1, gain2)
 
 
 def cosmic_ray_masks(arrays, gain1, gain2, rnoise=READOUT_NOISE):
@@ -221,8 +275,8 @@ def cosmic_ray_masks(arrays, gain1, gain2, rnoise=READOUT_NOISE):
     if len(arrays) < 2:
         raise ValueError("at least two images are needed to find their cosmic rays")
     masks = numpy.zeros((len(arrays),) + arrays[0].shape, dtype=bool)
-    for rows, images, scales, level, block in _scaled_blocks(arrays, gain1, gain2):
-        masks[:, rows] = find_cosmic_rays(images, scales, level, rnoise)[:, block]
+    for rows, _, _, cosmic, _, _ in _masked_blocks(arrays, gain1, gain2, rnoise):
+        masks[:, rows] = cosmic
     return masks
 
 
@@ -270,7 +324,8 @@ class CosmicRayMean:
     It is a combination method, as those of :mod:`numina.array.combine`. A
     pixel masked in an image takes the mean of the other images, scaled to the
     level of the image. If it is masked in all the images, it takes the minimum.
-    With only one image, no cosmic rays are found.
+    With only one image, no cosmic rays are found. The saturated pixels are masked
+    too, if there is any other image to replace them.
 
     If the masks are not `reliable`, the result is the median of the images.
 
@@ -292,11 +347,13 @@ class CosmicRayMean:
     reliable : bool
         False if any of the images has more pixels masked than its limit. Then
         the masks are not used, and `repaired` and `saturated` are None.
+    replaced : int
+        Number of saturated pixels of the images that are not used.
     repaired : numpy.ndarray of bool
         The pixels masked in some image whose value comes from only one: the
         cosmic rays of that one, if any, can not be found.
     saturated : numpy.ndarray of bool
-        The pixels saturated in any of the images where they are not masked.
+        The pixels with the signal of a saturated image, because there is no other.
     """
 
     def __init__(self, gain1, gain2, rnoise=READOUT_NOISE, limits=None):
@@ -307,29 +364,35 @@ class CosmicRayMean:
         self.limits = limits
         self.counts = []
         self.reliable = True
+        self.replaced = 0
         self.repaired = None
         self.saturated = None
 
     def __call__(self, arrays, dtype="float32"):
         shape = arrays[0].shape
         result = numpy.empty((3,) + shape, dtype=dtype)
-        masks = numpy.zeros((len(arrays),) + shape, dtype=bool)
         gain = row_gains(shape[0], *self.gains)
-        for rows, images, scales, level, block in _scaled_blocks(arrays, *self.gains):
-            if len(arrays) > 1:
-                masks[:, rows] = find_cosmic_rays(images, scales, level, self.rnoise)[:, block]
-            combined = masked_mean(images[:, block], scales[:, block], masks[:, rows])
-            result[0, rows] = combined[0] / gain[rows]
-            result[1, rows] = combined[1] / gain[rows] ** 2
-            result[2, rows] = combined[2]
-        self.counts = numpy.count_nonzero(masks, axis=(1, 2)).tolist()
+        repaired = numpy.zeros(shape, dtype=bool)
+        flagged = numpy.zeros(shape, dtype=bool)
+        counts = numpy.zeros(len(arrays), dtype=int)
+        replaced = 0
+        for rows, images, scales, cosmic, saturated, measured in _masked_blocks(arrays, *self.gains, self.rnoise):
+            counts += numpy.count_nonzero(cosmic, axis=(1, 2))
+            # the saturated pixels are not used if there is any good value
+            good = ~(cosmic | saturated).all(axis=0) & measured[:, numpy.newaxis]
+            unused = saturated & ~cosmic & good
+            replaced += int(numpy.count_nonzero(unused))
+            mean, variance, number = masked_mean(images, scales, cosmic | unused)
+            result[0, rows] = mean / gain[rows]
+            result[1, rows] = variance / gain[rows] ** 2
+            result[2, rows] = number
+            repaired[rows] = cosmic.any(axis=0) & (number <= 1)
+            flagged[rows] = (saturated & ~cosmic & ~unused).any(axis=0)
+        self.counts = counts.tolist()
         if self.limits is not None:
             self.reliable = all(count <= limit for count, limit in zip(self.counts, self.limits, strict=True))
         if not self.reliable:
             self.__name__ = combine.median.__name__
             return combine.median(arrays, dtype=dtype)
-        self.repaired = masks.any(axis=0) & (numpy.count_nonzero(masks, axis=0) >= len(arrays) - 1)
-        self.saturated = numpy.zeros(shape, dtype=bool)
-        for array, mask in zip(arrays, masks):
-            self.saturated |= saturated_pixels(array, *self.gains, adu=True) & ~mask
+        self.replaced, self.repaired, self.saturated = replaced, repaired, flagged
         return result

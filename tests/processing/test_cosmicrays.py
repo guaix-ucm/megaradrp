@@ -37,7 +37,7 @@ def adu(images):
 
 
 def masks_of(images):
-    scales, level = row_scales(images)
+    scales, level, _ = row_scales(images)
     return find_cosmic_rays(images / scales, scales, level)
 
 
@@ -155,6 +155,43 @@ def test_limits(limits, reliable):
     assert numpy.allclose(result[0], numpy.median(adu(images), axis=0)) != reliable
     assert combine.__name__ == ("meancr_auto" if reliable else "median")
     assert (combine.repaired is None) != reliable
+
+
+def test_star_saturated_in_an_image():
+    """The saturated pixels take the signal of the other images, with the light of the fiber in that image"""
+    factors = numpy.array([[1.0, 1.0, 1.0], [0.8, 1.0, 1.0], [1.5, 1.0, 1.0]])
+    # the line saturates in the third image only, and with the continuum around it
+    images = make_images(levels=(65000.0, 50.0, 20000.0), factors=factors, line=20000.0, line_factors=[1, 0.8, 1.5])
+    cols = numpy.arange(SHAPE[1])
+    images *= numpy.where((cols > 100) & (cols < 260), 1.2, 1.0)
+    expected = images.mean(axis=0)
+    level = 58000 * GAINS[0]
+    saturated = images >= level
+    assert saturated[2, 15, 101:260].all() and not saturated[:, 15, :101].any()
+    # a cosmic ray in other image, where the star is saturated in the third one
+    images[0, 15, 120] += 60000
+    clipped = numpy.minimum(images, 1.05 * level)
+    combine = CosmicRayMean(*GAINS)
+    result = combine(adu(clipped))[0] * GAINS[0]
+    assert not combine.saturated.any()
+    assert combine.replaced == saturated[2].sum() + (clipped[0, 15, 120] >= level) - combine.counts[0]
+    assert result[15, 101:260] == pytest.approx(expected[15, 101:260], rel=0.02)
+    assert result[15, 101:260].mean() == pytest.approx(expected[15, 101:260].mean(), rel=2e-3)
+
+
+def test_star_saturated_everywhere():
+    """The saturated pixels are used and flagged if there is nothing to replace them"""
+    images = numpy.full((3,) + SHAPE, 90000, dtype="float32")
+    # in all the images, and in all the columns of one: its scale can not be measured
+    images[:, 5, 50:90] = 104000
+    images[0, 45] = 104000
+    combine = CosmicRayMean(*GAINS)
+    combine(adu(images))
+    expected = numpy.zeros(SHAPE, dtype=bool)
+    expected[5, 50:90] = expected[45] = True
+    assert combine.counts == [0, 0, 0]
+    assert numpy.array_equal(combine.saturated, expected)
+    assert combine.replaced == 0
 
 
 def test_blocks(monkeypatch):

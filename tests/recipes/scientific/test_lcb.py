@@ -13,6 +13,7 @@ from megaradrp.datamodel import create_default_fiber_header
 from megaradrp.instrument.focalplane import FocalPlaneConf
 from megaradrp.processing.fluxcalib import PIXLIM_KEYS
 from megaradrp.products.tracemap import GeometricTrace, TraceMap
+from megaradrp.recipes.calibration.lcbstdstar import LCBStandardRecipe
 from megaradrp.recipes.scientific.lcb import LCBImageRecipe
 from megaradrp.testing.create_image import create_rss
 
@@ -330,6 +331,52 @@ def test_base_run_meancr_auto_not_reliable(monkeypatch, caplog, nimages):
     assert "Method meancr_auto not used, too many pixels in each image: 0, 2" in history
     assert "too many pixels look like cosmic rays (0, 2" in caplog.text
     assert ("does not remove their cosmic rays" in caplog.text) == (nimages == 2)
+
+
+def test_base_run_meancr_auto_saturated(monkeypatch, caplog):
+    """The pixels saturated in an image are replaced with the others, and recorded"""
+    recipe = LCBImageRecipe()
+    frames = [make_frame(), make_frame(), make_frame()]
+    for frame, level in zip(frames, [50000.0, 50000.0, 55000.0]):
+        frame[0].data[4:8] = level
+    # like a star with a line, not as a cosmic ray
+    for frame, level in zip(frames, [55000.0, 55000.0, 60000.0]):
+        frame[0].data[5, 4:7] = level
+    masks = []
+
+    def reduction_1d(img, *args, offset):
+        masks.append(img["PIXMASK"].data)
+        return empty_rss()
+
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: [IDENTITY, IDENTITY])
+    monkeypatch.setattr(recipe, "run_reduction_1d", reduction_1d)
+    monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: None)
+    rinput = make_base_input(method="meancr_auto")
+    rinput.obresult.frames = [OpenFrame(frame) for frame in frames]
+    with caplog.at_level(logging.INFO):
+        reduced2d, _ = recipe.base_run(rinput)
+    header = reduced2d[0].header
+    assert header["SATNPIX"] == numpy.count_nonzero(masks[0]) == 0
+    assert "3 saturated pixels of the images not used in the mean" in caplog.text
+    assert "Saturated pixels of the images not used in the mean: 3" in str(header["HISTORY"])
+    assert reduced2d[0].data[5, 5] == pytest.approx(55000 * 155 / 150, rel=1e-3)
+
+
+@pytest.mark.parametrize("recipe_class, warned", [(LCBStandardRecipe, True), (LCBImageRecipe, False)])
+def test_base_run_light(monkeypatch, caplog, recipe_class, warned):
+    """There is a warning if the light of a standard star changes between the images"""
+    recipe = recipe_class()
+    frames = [make_frame(), make_frame(), make_frame()]
+    for frame, level in zip(frames, [1000.0, 1000.0, 400.0]):
+        frame[0].data[5:7] = level
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: FLOWS)
+    monkeypatch.setattr(base, "basic_processing_with_combination", combine_frames(*frames))
+    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset: empty_rss())
+    monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: None)
+
+    reduced2d, _ = recipe.base_run(make_base_input())
+    assert ("the light of the star changes 75 % between the images (1.25, 1.25, 0.50" in caplog.text) == warned
+    assert ("relative to the mean: 1.25, 1.25, 0.50" in str(reduced2d[0].header.get("HISTORY", ""))) == warned
 
 
 @pytest.mark.parametrize("offset, expected", [([0.0], 1), ([-4.0], 0)])

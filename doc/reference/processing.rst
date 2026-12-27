@@ -48,6 +48,12 @@
 .. automodule:: megaradrp.tools.crmasks
    :members:
 
+:mod:`megaradrp.processing.objectlight` --- Light of a star in each exposure
+----------------------------------------------------------------------------
+
+.. automodule:: megaradrp.processing.objectlight
+   :members:
+
 :mod:`megaradrp.processing.nonlinearity` --- Non-linearity of the detector
 --------------------------------------------------------------------------
 

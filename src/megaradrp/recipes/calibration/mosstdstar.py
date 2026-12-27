@@ -34,8 +34,9 @@ from megaradrp.processing.fluxcalib import check_qc_sensitivity, exclude_saturat
 from megaradrp.processing.fluxcalib import sensitivity_skip_windows, smooth_sensitivity, windows_check
 from megaradrp.processing.extractobj import mix_values, compute_broadening
 from megaradrp.processing.centroid import calc_centroid_brightest
+from megaradrp.processing.cosmicrays import METHOD_NAME
 from megaradrp.processing.saturation import saturated_rss
-from megaradrp.recipes.scientific.base import ImageRecipe
+from megaradrp.recipes.scientific.base import COMBINATION_METHODS, METHOD_DESCRIPTION, ImageRecipe
 
 
 class MOSStandardRecipe(ImageRecipe):
@@ -56,9 +57,16 @@ class MOSStandardRecipe(ImageRecipe):
     bias, dark current (if `master_dark` is not None) and
     slit-flat (if `master_slitflat` is not None).
 
-    Images thus corrected are then stacked using the median (`method`). With
-    ``meancr_auto`` they are stacked using the mean, without the cosmic rays of
-    each image (see :mod:`megaradrp.processing.cosmicrays`).
+    Images thus corrected are then stacked using the mean, without the cosmic rays
+    of each image (`method` ``meancr_auto``, see :mod:`megaradrp.processing.cosmicrays`).
+    The star moves between the exposures and its light changes of fiber: the median
+    of the images, that was the default until version 0.31, loses part of it, 0.8 %
+    typically and more than 5 % in some groups of exposures. The pixels saturated only
+    in some of the images are not used either. The median is still used, with a warning,
+    if too many pixels of an image look like cosmic rays, and it can be selected with
+    ``method: median``.
+    There is also a warning if the total light of the star changes more than 30 %
+    between the exposures (see :mod:`megaradrp.processing.objectlight`).
     The result of the combination is saved as an intermediate result, named
     'reduced_image.fits'. This combined image is also returned in the field
     `reduced_image` of the recipe result.
@@ -108,6 +116,9 @@ class MOSStandardRecipe(ImageRecipe):
 
     """
 
+    compare_light = True
+
+    method = Parameter(METHOD_NAME, description=METHOD_DESCRIPTION, choices=COMBINATION_METHODS)
     position = Requirement(
         Point2D, "Position of the reference object, in the units of the positions of the fibers", optional=True
     )
