@@ -220,13 +220,10 @@ class FocalPlaneConf:
         return result
 
     def connected_fibers(self, valid_only=False):
-        """Return the fibers connected in the IFU"""
-        if self.name == "MOS":
-            return []
-
+        """Return fibers from all MOS bundles or the LCB without its sky bundles."""
         result = []
         for bundle in self.bundles.values():
-            if bundle.target_type is not TargetType.SKY:
+            if self.name == "MOS" or bundle.target_type is not TargetType.SKY:
                 if valid_only:
                     for fib in bundle.fibers.values():
                         if fib.valid:
