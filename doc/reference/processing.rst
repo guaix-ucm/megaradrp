@@ -48,6 +48,12 @@
 .. automodule:: megaradrp.tools.crmasks
    :members:
 
+:mod:`megaradrp.tools.review_crmasks` --- Review of the masks of the cosmic rays
+--------------------------------------------------------------------------------
+
+.. automodule:: megaradrp.tools.review_crmasks
+   :members:
+
 :mod:`megaradrp.processing.objectlight` --- Light of a star in each exposure
 ----------------------------------------------------------------------------
 

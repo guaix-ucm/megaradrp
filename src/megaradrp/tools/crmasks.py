@@ -26,7 +26,9 @@ its raw image. The recipes use the file with ``method: meancr`` and its path in
 
 The number of cosmic rays only depends on the exposure time. There is a warning if
 an image has many more pixels than expected: probably the images are not equivalent,
-because the target is not in one of them, or its flux or position changes.
+because the target is not in one of them, or its flux or position changes. A mask
+without the warning can have errors too, for example a line that changes in one fiber:
+see :mod:`megaradrp.tools.review_crmasks` to review and correct the masks.
 """
 
 import argparse
@@ -228,6 +230,13 @@ def compute_crmasks(paths, master_bpm=None, master_bias=None, master_slitflat=No
     return masks_to_hdul(masks, headers, names, used)
 
 
+def add_calibration_arguments(parser):
+    """Options with the calibrations of :func:`load_images`"""
+    parser.add_argument("--bpm", help="bad pixel mask, a table of defects (ECSV) or a FITS image")
+    parser.add_argument("--bias", help="master bias")
+    parser.add_argument("--slitflat", help="master slit flat, of the VPH of the images")
+
+
 def main(args=None):
     parser = argparse.ArgumentParser(
         description="Find the cosmic rays of several raw images of the same target, comparing them. "
@@ -235,9 +244,7 @@ def main(args=None):
     )
     parser.add_argument("images", nargs="+", help="raw FITS images, two or more")
     parser.add_argument("-o", "--output", default="crmasks.fits", help="file with the masks (default: %(default)s)")
-    parser.add_argument("--bpm", help="bad pixel mask, a table of defects (ECSV) or a FITS image")
-    parser.add_argument("--bias", help="master bias")
-    parser.add_argument("--slitflat", help="master slit flat, of the VPH of the images")
+    add_calibration_arguments(parser)
     parser.add_argument("--overwrite", action="store_true", help="overwrite the output if it exists")
     args = parser.parse_args(args)
 
