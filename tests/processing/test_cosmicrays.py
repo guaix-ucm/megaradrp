@@ -109,6 +109,31 @@ def test_changes_of_a_line():
     assert masks_of(images)[1, 45, 200:202].all()
 
 
+def test_bright_line():
+    """The cosmic rays under 25 % of the signal are found in a bright line that changes its flux, position and width"""
+    images = make_images(levels=(100, 50, 200), line=30000.0, line_factors=[1.0, 0.8, 1.3], shifts=[0.0, -0.1, 0.1])
+    # the image of the fiber is wider in the second image
+    kernel = numpy.array([0.02, 0.96, 0.02])
+    images[1] = numpy.apply_along_axis(numpy.convolve, 0, images[1], kernel, mode="same")
+    images[1] = numpy.apply_along_axis(numpy.convolve, 1, images[1], kernel, mode="same")
+    assert masks_of(images).sum() <= 1
+    images[0, 45, 200] += 6000
+    images[2, 15, 201:203] += 5000
+    masks = masks_of(images)
+    assert masks[0, 45, 200]
+    assert masks[2, 15, 201:203].all()
+    assert masks.sum() <= 5
+
+
+def test_bright_star():
+    """The cosmic rays under 25 % of the signal are found in the spectrum of a bright star"""
+    images = make_images(factors=[(1.0, 1.0, 1.0), (0.5, 1.5, 0.6), (1.6, 0.8, 1.7)])
+    images[1, 45, 100] += 2500
+    masks = masks_of(images)
+    assert masks[1, 45, 100]
+    assert masks.sum() <= 3
+
+
 def test_saturated():
     """The pixels saturated by a cosmic ray are not used, those of a source are saturated"""
     images = make_images()
@@ -194,12 +219,14 @@ def test_star_saturated_everywhere():
     assert combine.replaced == 0
 
 
-def test_blocks(monkeypatch):
+@pytest.mark.parametrize("size", [30, 45, 46])
+def test_blocks(monkeypatch, size):
     """The result does not depend on the size of the blocks"""
     images = make_images()
     images[0, 28:32, 50:53] += 3000
+    images[1, 43:47, 100:102] += 6000
     expected = CosmicRayMean(*GAINS)(adu(images))
-    monkeypatch.setattr("megaradrp.processing.cosmicrays.BLOCK_ROWS", 30)
+    monkeypatch.setattr("megaradrp.processing.cosmicrays.BLOCK_ROWS", size)
     assert numpy.array_equal(CosmicRayMean(*GAINS)(adu(images)), expected)
 
 

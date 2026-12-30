@@ -25,6 +25,13 @@ the seeing and the pointing:
   other exposures to the pixels around it, and over the change expected by a
   shift of :data:`SHIFT` pixels.
 
+The candidate has to be over 25 % of the signal, too much for the peaks of the
+bright lines and stars: with 30000 electrons it is 7500, and the noise would allow
+1500. In the pixels with more than :data:`BRIGHT_SIGNAL` electrons, the signal of
+the other exposures is fitted to the pixels around the candidate, with a scale, a
+shift in both axes and a change of the shape of the image of the fiber
+(:func:`local_fit`). What the fit does not explain is compared with the noise.
+
 The saturated pixels of an exposure are not used either, if there is another one
 without saturation or cosmic rays in the pixel. All this is done in the images of the
 detector, before combining them and extracting the spectra.
@@ -68,7 +75,7 @@ The script ``megaradrp-crmasks`` saves them (:mod:`megaradrp.tools.crmasks`).
 
 import numpy
 from numina.array import combine
-from scipy.ndimage import binary_dilation, median_filter, uniform_filter1d
+from scipy.ndimage import binary_dilation, maximum_filter, median_filter, uniform_filter1d
 
 from megaradrp.processing.saturation import saturation_level
 
@@ -104,8 +111,25 @@ SCALE_LEVEL = 10.0
 HALF_BOX = 2
 # pixels with signal in the box needed to measure the change of a line
 MIN_BOX_PIXELS = 6
+#: Signal where the other exposures are fitted to the pixels around a candidate, in
+#: electrons. With less signal the simple comparison finds more cosmic rays
+BRIGHT_SIGNAL = 3000.0
+#: Minimum excess of a cosmic ray over the local fit, as a fraction of the signal
+MIN_FIT_FRACTION = 0.02
+#: Expected size of the terms of the local fit: change of the scale, shift in pixels,
+#: and change of the shape in pixels**2
+FIT_PRIOR = (0.7, 0.5, 0.5)
+# half sides of the box of the local fit, in rows and columns
+FIT_BOX = (1, 4)
+# pixels over the fit that are not used in the next iteration, in units of its noise
+FIT_CLIP = 3.0
+FIT_ITERATIONS = 4
+# number of candidates that are fitted together
+FIT_CHUNK = 50000
 # the images are processed in blocks of rows, to use less memory
 BLOCK_ROWS = 514
+# rows added at both sides of a block, the ones needed by the boxes and the derivatives
+MARGIN_ROWS = 6
 
 
 def row_scales(images, limit=numpy.inf):
@@ -148,11 +172,103 @@ def row_scales(images, limit=numpy.inf):
     return scales, numpy.repeat(mean - SCALE_LEVEL, SCALE_STEP, axis=1)[:, :ncols], measured
 
 
-def _boxes(image, rows, cols):
-    """The pixels in the box around each position, shape (npositions, side, side)"""
-    padded = numpy.pad(image, HALF_BOX, mode="reflect")
-    delta = numpy.arange(2 * HALF_BOX + 1)
-    return padded[rows[:, None, None] + delta[:, None], cols[:, None, None] + delta]
+def _boxes(image, rows, cols, half=(HALF_BOX, HALF_BOX)):
+    """The pixels in the box around each position, shape (npositions, nrows, ncols)"""
+    rows = rows[:, None, None] + numpy.arange(-half[0], half[0] + 1)[:, None]
+    cols = cols[:, None, None] + numpy.arange(-half[1], half[1] + 1)
+    # the pixels out of the image are the reflected ones
+    rows, cols = (numpy.where(x > n - 1, 2 * (n - 1) - x, numpy.abs(x)) for x, n in zip((rows, cols), image.shape))
+    return image[rows, cols]
+
+
+def local_fit(image, signal, variance, rows, cols, mask=None):
+    """Fit the signal of other images to the pixels around some positions
+
+    The light in a fiber, its position in the detector and the shape of its image
+    change a little between exposures. The image is fitted with the signal and its first
+    and second derivatives, in a box of 3 rows and 9 columns. The fit does not use
+    the pixel, its four neighbours and the pixels far over the fit, that
+    can have the same cosmic ray. The terms are limited by their expected size,
+    :data:`FIT_PRIOR`.
+
+    Parameters
+    ----------
+    image, signal, variance : numpy.ndarray
+        The image, the signal of the others and the variance of their difference, in
+        electrons, with shape (nrows, ncols).
+    rows, cols : numpy.ndarray of int
+        Positions of the pixels.
+    mask : numpy.ndarray of bool, optional
+        Pixels that are not used in the fits.
+
+    Returns
+    -------
+    model : numpy.ndarray
+        Signal expected in the image in each position.
+    noise : numpy.ndarray
+        Noise of the difference between the image and the model. It is larger if the
+        fit does not explain the pixels around.
+    """
+    if len(rows) == 0:
+        return numpy.zeros(0), numpy.zeros(0)
+    drow, dcol = numpy.gradient(signal)
+    terms = (
+        signal,
+        dcol,
+        drow,
+        numpy.gradient(dcol, axis=1),
+        numpy.gradient(drow, axis=0),
+        numpy.gradient(dcol, axis=0),
+    )
+    prior = numpy.repeat(FIT_PRIOR, (1, 2, 3)) ** -2.0
+    side = 2 * FIT_BOX[0] + 1, 2 * FIT_BOX[1] + 1
+    used = numpy.ones(side, dtype=bool)
+    used[FIT_BOX[0], FIT_BOX[1] - 1 : FIT_BOX[1] + 2] = False
+    used[FIT_BOX[0] - 1 : FIT_BOX[0] + 2, FIT_BOX[1]] = False
+    used, center = used.ravel(), used.size // 2
+    model, noise = numpy.empty(len(rows)), numpy.empty(len(rows))
+    for start in range(0, len(rows), FIT_CHUNK):
+        chunk = slice(start, start + FIT_CHUNK)
+        position = rows[chunk], cols[chunk]
+        npos = len(position[0])
+
+        def around(array):
+            return _boxes(array, *position, half=FIT_BOX).reshape(npos, -1)
+
+        matrix = numpy.stack([around(term) for term in terms], axis=-1).astype(float)
+        # the scale is measured as its difference to 1
+        values = around(image) - matrix[..., 0]
+        weights = numpy.where(used, 1 / around(variance), 0)
+        if mask is not None:
+            weights[around(mask)] = 0
+        current = weights
+        for iteration in range(FIT_ITERATIONS):
+            weighted = matrix * current[..., None]
+            normal = numpy.einsum("nki,nkj->nij", weighted, matrix) + numpy.diag(prior)
+            coeffs = numpy.linalg.solve(normal, numpy.einsum("nki,nk->ni", weighted, values)[..., None])[..., 0]
+            residual = values - numpy.einsum("nki,ni->nk", matrix, coeffs)
+            freedom = numpy.maximum(numpy.count_nonzero(current, axis=1) - len(prior), 3)
+            chi = numpy.maximum(numpy.sqrt((current * residual**2).sum(axis=1) / freedom), 1)
+            if iteration < FIT_ITERATIONS - 1:
+                limit = FIT_CLIP * numpy.minimum(chi, 3)
+                current = numpy.where(residual * numpy.sqrt(weights) > limit[:, None], 0, weights)
+        # the noise of the pixel, larger if the scale is over 1, and the error of the fit
+        point = matrix[:, center]
+        error = numpy.einsum("ni,ni->n", point, numpy.linalg.solve(normal, point[..., None])[..., 0])
+        model[chunk] = image[position] - residual[:, center]
+        factor = numpy.maximum(model[chunk] / numpy.maximum(signal[position], 1), 1)
+        noise[chunk] = chi * numpy.sqrt(variance[position] * factor + error)
+    return model, noise
+
+
+def _over_local_fit(image, signal, variance, candidates, nsigma, mask=None):
+    """Positions of the candidates that stand out over the local fit, see :func:`local_fit`"""
+    excess = image - signal
+    limit = numpy.hypot(nsigma * numpy.sqrt(variance), MIN_FIT_FRACTION * signal)
+    rows, cols = numpy.nonzero(candidates & (excess > limit))
+    model, noise = local_fit(image, signal, variance, rows, cols, mask)
+    good = image[rows, cols] - model > numpy.hypot(nsigma * noise, MIN_FIT_FRACTION * numpy.maximum(model, 0))
+    return rows[good], cols[good]
 
 
 def find_cosmic_rays(images, scales, level, rnoise=READOUT_NOISE):
@@ -193,9 +309,12 @@ def find_cosmic_rays(images, scales, level, rnoise=READOUT_NOISE):
         variance = numpy.maximum(signal, level) * (poisson[idx] + numpy.take_along_axis(poisson, other, axis=0)[0])
         variance += readout[idx] + numpy.take_along_axis(readout, other, axis=0)[0]
         excess = image - base
-        rows, cols = numpy.nonzero(excess > numpy.hypot(NSIGMA * numpy.sqrt(variance), MIN_FRACTION * signal))
-        if len(rows) == 0:
-            continue
+        mask = masks[idx]
+        # also the pixels at the border of a bright line, where a small shift is a large change
+        bright = maximum_filter(signal, size=3) >= BRIGHT_SIGNAL
+        mask[_over_local_fit(image, signal, variance, bright, NSIGMA)] = True
+        limit = numpy.hypot(NSIGMA * numpy.sqrt(variance), MIN_FRACTION * signal)
+        rows, cols = numpy.nonzero(~bright & (excess > limit))
         # the change of the pixels around the candidate, only where they have signal
         around = _boxes(signal, rows, cols)
         with_signal = around > 10 * rnoise
@@ -207,10 +326,14 @@ def find_cosmic_rays(images, scales, level, rnoise=READOUT_NOISE):
         shifted = SHIFT * (inner.max(axis=(1, 2)) - value)
         limit = numpy.sqrt(NSIGMA**2 * variance[rows, cols] + (MIN_FRACTION * value) ** 2 + shifted**2)
         good = image[rows, cols] - ratio * base[rows, cols] > ratio * limit
-        mask = masks[idx]
         mask[rows[good], cols[good]] = True
-        border = binary_dilation(mask, structure=numpy.ones((3, 3)))
-        mask |= border & (excess > numpy.hypot(NSIGMA_BORDER * numpy.sqrt(variance), MIN_FRACTION * signal))
+        if not mask.any():
+            continue
+        border = binary_dilation(mask, structure=numpy.ones((3, 3))) & ~mask
+        over = _over_local_fit(image, signal, variance, border & bright, NSIGMA_BORDER, mask)
+        limit = numpy.hypot(NSIGMA_BORDER * numpy.sqrt(variance), MIN_FRACTION * signal)
+        mask |= border & ~bright & (excess > limit)
+        mask[over] = True
     return masks
 
 
@@ -226,7 +349,7 @@ def _masked_blocks(arrays, gain1, gain2, rnoise):
     limit = row_values(nrows, saturation_level(gain1), saturation_level(gain2))
     for start in range(0, nrows, BLOCK_ROWS):
         stop = min(start + BLOCK_ROWS, nrows)
-        first, last = max(start - HALF_BOX, 0), min(stop + HALF_BOX, nrows)
+        first, last = max(start - MARGIN_ROWS, 0), min(stop + MARGIN_ROWS, nrows)
         images = numpy.stack([array[first:last] for array in arrays]).astype("float32") * gain[first:last]
         saturated = images >= limit[first:last]
         scales, level, measured = row_scales(images, limit[first:last])
