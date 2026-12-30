@@ -135,3 +135,13 @@ def test_from_header_invalid(change, msg):
     # an empty header, as in the images with the INSCONF placeholder
     with pytest.raises(ValidationError, match="INSMODE is None"):
         FocalPlaneConf.from_header(fits.Header())
+
+
+def test_connected_fibers_mos():
+    """All 92 MOS bundles contribute seven fibers, subject to the validity flag."""
+    conf = dm.get_fiberconf_default("MOS")
+    conf.fibers[1].valid = False
+    fibers = conf.connected_fibers()
+    assert sorted(f.fibid for f in fibers) == list(range(1, 645))
+    valid = conf.connected_fibers(valid_only=True)
+    assert valid == [f for f in fibers if f.valid]
