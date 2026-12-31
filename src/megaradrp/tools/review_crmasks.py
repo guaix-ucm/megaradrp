@@ -29,8 +29,8 @@ A mark is doubtful, where the target has signal, if:
 
 ``weak``
     Its excess is lower than the signal of the target in all its pixels. A cosmic ray is
-    almost always over it in some of them. It is typical of a line or a star that changes
-    between exposures.
+    almost always over it in some of them. It can be the target, if its light is not the same
+    in the exposures.
 ``repeated``
     The same pixels are marked in other image. The cosmic rays do not repeat their
     position.

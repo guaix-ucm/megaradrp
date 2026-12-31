@@ -19,7 +19,8 @@ apart from the cosmic rays, since the light of an object in a fiber changes with
 the seeing and the pointing:
 
 - the changes of the spectrum of the fiber: each row of the exposures is scaled
-  with its running median (:func:`row_scales`), and so is its noise;
+  with the running median of its ratio to the mean of all (:func:`row_scales`), and so is
+  its noise;
 - the changes of a line with respect to the continuum, and the small shifts of
   the image: a candidate has to stand out also after scaling the signal of the
   other exposures to the pixels around it, and over the change expected by a
@@ -41,9 +42,9 @@ others alone would be lower than the mean of all in the pixels around, a false s
 the spectrum. So a saturated pixel takes the signal of the others multiplied by the
 ratio of light between the exposures, the same scale used to find the cosmic rays:
 
-- with a few saturated pixels, their running median is not saturated, and the scale is
-  the one measured there;
-- where the running median itself is saturated, in long saturated segments of the row,
+- with a few saturated pixels, the scale is the one measured in the other pixels
+  around;
+- where more than half of the pixels are saturated, in long saturated segments of the row,
   the ratio can not be measured. It is interpolated along the row between the columns
   at both sides, since it changes slowly with the column. Only this ratio is
   interpolated, never the signal of the pixels;
@@ -105,8 +106,10 @@ SCALE_COLUMNS = 101
 SCALE_STEP = 4
 #: Minimum fraction of the columns of a row without saturation to interpolate its scales
 MIN_GOOD_COLUMNS = 0.05
-# signal added to the running medians, in electrons: without signal, the scale is 1
+# signal added to the images to measure their ratios, in electrons: without signal, the scale is 1
 SCALE_LEVEL = 10.0
+# maximum fraction of saturated pixels in the columns of the running median
+MAX_SATURATED = 0.5
 # half side of the box around a candidate
 HALF_BOX = 2
 # pixels with signal in the box needed to measure the change of a line
@@ -135,14 +138,18 @@ MARGIN_ROWS = 6
 def row_scales(images, limit=numpy.inf):
     """Level of each image along each row, relative to the mean of the images
 
+    It is the running median of the ratio between the image and the mean of all. The ratio of
+    the medians would not be valid near a line that fills half of the columns: the median is then
+    in the wing of the line, and a cosmic ray or the noise change it a lot.
+
     Parameters
     ----------
     images : numpy.ndarray
         Images in electrons, with shape (nimages, nrows, ncols).
     limit : float or numpy.ndarray, optional
-        Signal of the saturated pixels, a number or with shape (nrows, 1). Where the
-        running median of any of the images is saturated, the scales are interpolated
-        along the row. The images are not changed.
+        Signal of the saturated pixels, a number or with shape (nrows, 1). They are not
+        used. Where they are more than half of the pixels of the running median, the scales
+        are interpolated along the row. The images are not changed.
 
     Returns
     -------
@@ -155,12 +162,23 @@ def row_scales(images, limit=numpy.inf):
         shape (nrows,).
     """
     size = SCALE_COLUMNS // SCALE_STEP
-    medians = numpy.stack([median_filter(image[:, ::SCALE_STEP], size=(1, size)) for image in images])
-    # a median under the limit does not change with the saturation of the pixels over it
-    bad = binary_dilation((medians >= limit).any(axis=0), structure=numpy.ones((1, 5)))
-    levels = numpy.clip(uniform_filter1d(medians, 5, axis=2), 0, None) + SCALE_LEVEL
-    mean = levels.mean(axis=0)
-    scales = levels / mean
+    sample = images[:, :, ::SCALE_STEP]
+    mean = sample.mean(axis=0)
+    level = numpy.clip(uniform_filter1d(median_filter(mean, size=(1, size)), 5, axis=1), 0, None)
+    ratios = numpy.clip(sample + SCALE_LEVEL, 1, None) / numpy.clip(mean + SCALE_LEVEL, 1, None)
+    # the saturated pixels do not count in the median: half of them are over any value, and half under it
+    saturated = (sample >= limit).any(axis=0)
+    unused = numpy.where(numpy.arange(sample.shape[2]) % 2, numpy.inf, -numpy.inf)
+    medians = numpy.stack([median_filter(numpy.where(saturated, unused, ratio), size=(1, size)) for ratio in ratios])
+    bad = uniform_filter1d(saturated.astype("float32"), size, axis=1) > MAX_SATURATED
+    # if there are too many, their ratio is better than nothing: it is the one of the rows that are not measured
+    rows = bad.any(axis=1)
+    for median, ratio in zip(medians, ratios):
+        median[rows] = numpy.where(bad[rows], median_filter(ratio[rows], size=(1, size)), median[rows])
+    # the columns whose mean has any of them are interpolated too
+    bad = binary_dilation(bad, structure=numpy.ones((1, 5)))
+    scales = uniform_filter1d(medians, 5, axis=2)
+    scales /= scales.mean(axis=0)
     measured = numpy.count_nonzero(bad, axis=1) <= (1 - MIN_GOOD_COLUMNS) * bad.shape[1]
     columns = numpy.arange(bad.shape[1])
     for row in numpy.flatnonzero(bad.any(axis=1) & measured):
@@ -169,7 +187,7 @@ def row_scales(images, limit=numpy.inf):
             scale[~good] = numpy.interp(columns[~good], columns[good], scale[good])
     ncols = images.shape[2]
     scales = numpy.repeat(scales, SCALE_STEP, axis=2)[:, :, :ncols]
-    return scales, numpy.repeat(mean - SCALE_LEVEL, SCALE_STEP, axis=1)[:, :ncols], measured
+    return scales, numpy.repeat(level, SCALE_STEP, axis=1)[:, :ncols], measured
 
 
 def _boxes(image, rows, cols, half=(HALF_BOX, HALF_BOX)):

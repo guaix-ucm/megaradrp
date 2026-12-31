@@ -204,6 +204,40 @@ def test_star_saturated_in_an_image():
     assert result[15, 101:260].mean() == pytest.approx(expected[15, 101:260].mean(), rel=2e-3)
 
 
+def test_broad_line():
+    """The median of the row is in the wing of a line that fills half of its columns, a cosmic ray does not change it"""
+    images = make_images(levels=(100.0, 100.0, 100.0))
+    cols = numpy.arange(SHAPE[1])
+    rng = numpy.random.default_rng(5)
+    line = 6000 * numpy.exp(-0.5 * ((cols - 200) / 13) ** 2)
+    images[:, 14:17] += rng.poisson(line, size=(3, 3, SHAPE[1]))
+    expected = images.mean(axis=0)
+    # a cosmic ray along the row, at one side of the line
+    images[2, 15, 150:166] += 3000
+    scales, _, _ = row_scales(images)
+    assert scales[:, 15] == pytest.approx(1, abs=0.1)
+    masks = masks_of(images)
+    assert masks[2, 15, 150:166].all()
+    assert masks[:2, 14:17].sum() == 0
+    combine = CosmicRayMean(*GAINS)
+    result = combine(adu(images))[0] * GAINS[0]
+    assert result[15, 170:230].sum() == pytest.approx(expected[15, 170:230].sum(), rel=0.01)
+
+
+def test_scales_with_saturated_segments():
+    """The scale is measured with the columns that are not saturated, if they are at least half of them"""
+    limit = 100000.0
+    cols = numpy.arange(1200)
+    continuum = 75000 + 25000 * numpy.sin(cols * 2 * numpy.pi / 50)
+    factors = numpy.array([1.0, 0.8, 1.2])
+    images = numpy.random.default_rng(3).poisson(continuum * factors[:, None, None], size=(3, 4, 1200))
+    images = numpy.minimum(images, 1.02 * limit).astype("float32")
+    assert 0.2 < (images >= limit).any(axis=0).mean() < 0.5
+    scales, _, measured = row_scales(images, limit)
+    assert measured.all()
+    assert scales == pytest.approx(numpy.broadcast_to(factors[:, None, None], images.shape), rel=0.01)
+
+
 def test_star_saturated_everywhere():
     """The saturated pixels are used and flagged if there is nothing to replace them"""
     images = numpy.full((3,) + SHAPE, 90000, dtype="float32")

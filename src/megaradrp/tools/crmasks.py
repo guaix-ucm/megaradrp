@@ -27,8 +27,8 @@ its raw image. The recipes use the file with ``method: meancr`` and its path in
 The number of cosmic rays only depends on the exposure time. There is a warning if
 an image has many more pixels than expected: probably the images are not equivalent,
 because the target is not in one of them, or its flux or position changes. A mask
-without the warning can have errors too, for example a line that changes in one fiber:
-see :mod:`megaradrp.tools.review_crmasks` to review and correct the masks.
+without the warning can have errors too: see :mod:`megaradrp.tools.review_crmasks` to
+review and correct the masks.
 """
 
 import argparse
