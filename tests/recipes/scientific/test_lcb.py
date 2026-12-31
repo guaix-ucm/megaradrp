@@ -6,6 +6,7 @@ import numpy
 import pytest
 from numina.array.dqflags import DQFlag
 from numina.core import DataFrame
+from numina.exceptions import RecipeError
 from numina.util.node import Node
 
 import megaradrp.recipes.scientific.base as base
@@ -261,6 +262,67 @@ class OpenFrame:
 
     def open(self):
         return self.hdul
+
+
+def make_masked_input(method, mask_images):
+    """Three exposures and masks with the HISTORY written by MegaraCrDetection."""
+    masks = fits.HDUList([fits.PrimaryHDU()])
+    hdr = masks[0].header
+    hdr["UUID"] = "masks"
+    for idx, image in enumerate(mask_images, 1):
+        hdr.add_history("---")
+        hdr.add_history(f"Image {image}")
+        hdr.add_history("bias, dark and gain")
+        hdr[f"FLUXF{idx}"] = 1.0
+        masks.append(fits.ImageHDU(numpy.zeros((10, 10), dtype="uint8"), name=f"CRMASK{idx}"))
+    for name in ("MEDIANCR", "MEANCRT"):
+        masks.append(fits.ImageHDU(numpy.zeros((10, 10), dtype="uint8"), name=name))
+    rinput = make_base_input(method=method, crmasks=DataFrame(frame=masks))
+    if method != "median":
+        rinput.method_kwargs["apply_flux_factor"] = False
+    rinput.obresult.frames = []
+    for image in ("a", "b", "c"):
+        frame = make_frame()
+        frame[0].header["UUID"] = image
+        rinput.obresult.frames.append(DataFrame(frame=frame))
+    return rinput
+
+
+@pytest.mark.parametrize(
+    "method, mask_images",
+    [
+        ("meancr", ["x", "y", "z"]),
+        ("mediancr", ["b", "a", "c"]),
+        ("meancrt", ["a", "b", "c", "d"]),
+        ("meancr2", ["a", "b"]),
+    ],
+)
+def test_base_run_wrong_crmasks(monkeypatch, method, mask_images):
+    recipe = LCBStandardRecipe()
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: [IDENTITY, IDENTITY])
+    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, **kwargs: empty_rss())
+    with pytest.raises(RecipeError) as error:
+        recipe.base_run(make_masked_input(method, mask_images))
+    assert str(mask_images) in str(error.value)
+    assert str(["a", "b", "c"]) in str(error.value)
+
+
+def test_base_run_crmasks_without_image_ids():
+    rinput = make_masked_input("meancr", ["a", "b", "c"])
+    del rinput.crmasks.frame[0].header["HISTORY"]
+    with pytest.raises(RecipeError, match="no image UUIDs"):
+        LCBImageRecipe().base_run(rinput)
+
+
+@pytest.mark.parametrize("method, mask_images", [("meancr", ["a", "b", "c"]), ("median", ["x", "y", "z"])])
+def test_base_run_crmasks(monkeypatch, method, mask_images):
+    """Only the methods that use the masks require the same images in the same order."""
+    recipe = LCBImageRecipe()
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: [IDENTITY, IDENTITY])
+    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, **kwargs: empty_rss())
+    rinput = make_masked_input(method, mask_images)
+    reduced, _ = recipe.base_run(rinput)
+    assert ("Masks uuid:masks" in reduced[0].header["HISTORY"]) == (method == "meancr")
 
 
 def test_base_run_meancr_auto(monkeypatch, caplog):

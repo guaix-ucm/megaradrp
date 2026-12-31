@@ -13,10 +13,11 @@ import copy
 
 from numina.core import Parameter
 from numina.core.requirements import ObservationResultRequirement
+from numina.exceptions import RecipeError
 from numina.util.flow import SerialFlow
 from numina.array import combine
 from numina.array.dqflags import DQFlag
-from numina.processing.combine import basic_processing_with_combination
+from numina.processing.combine import CRMASK_METHODS, basic_processing_with_combination
 
 from megaradrp.core.recipe import MegaraBaseRecipe
 import megaradrp.requirements as reqs
@@ -36,11 +37,28 @@ from megaradrp.processing.saturation import SaturationCounter, report_saturation
 from megaradrp.processing.sky import subtract_sky, subtract_sky_rss
 
 #: Combination methods of the scientific and standard star recipes
-COMBINATION_METHODS = ["mean", "median", "sigmaclip", "mediancr", "meancrt", "meancr", "meancr2", METHOD_NAME]
+COMBINATION_METHODS = ["mean", "median", "sigmaclip", *CRMASK_METHODS, METHOD_NAME]
 METHOD_DESCRIPTION = (
     "Combination method. 'meancr_auto' is the mean without the cosmic rays of each image; "
     "the other methods with 'cr' need 'crmasks'"
 )
+
+
+def check_crmasks(crmasks, frames):
+    """Check the raw image UUIDs in the order in which the masks are applied."""
+    # Both MegaraCrDetection and megaradrp-crmasks record the images in HISTORY.
+    with crmasks.open() as masks:
+        history = masks[0].header.get("HISTORY", ())
+        mask_ids = [line.removeprefix("Image ") for line in history if line.startswith("Image ")]
+    if not mask_ids:
+        raise RecipeError("The cosmic ray masks have no image UUIDs in HISTORY")
+
+    image_ids = []
+    for frame in frames:
+        with frame.open() as image:
+            image_ids.append(image[0].header.get("UUID"))
+    if mask_ids != image_ids:
+        raise RecipeError(f"The cosmic ray masks are for images {mask_ids}. Expected {image_ids} in this order.")
 
 
 class ImageRecipe(MegaraBaseRecipe):
@@ -57,6 +75,9 @@ class ImageRecipe(MegaraBaseRecipe):
     has less noise, without the cosmic rays of each image, see
     :mod:`megaradrp.processing.cosmicrays`. If too many pixels of an image look like
     cosmic rays, there is a warning and the median is used.
+
+    With methods that use ``crmasks``, the masks must be for the same raw images,
+    in the same order as in the observation block.
     """
 
     #: Warn if the light changes between the images, see :mod:`megaradrp.processing.objectlight`
@@ -85,6 +106,9 @@ class ImageRecipe(MegaraBaseRecipe):
     crmasks = reqs.CRMasksRequirement(optional=True)
 
     def base_run(self, rinput):
+
+        if rinput.method in CRMASK_METHODS and rinput.crmasks is not None:
+            check_crmasks(rinput.crmasks, rinput.obresult.frames)
 
         # 2D reduction
         flow1 = self.init_filters(rinput, rinput.obresult.configuration)
