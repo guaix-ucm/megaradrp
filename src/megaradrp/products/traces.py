@@ -60,7 +60,10 @@ def to_ds9_reg(obj, ds9reg, rawimage=False, numpix=100, fibid_at=0):
         # skip fibers without trace
         if fiberdict.valid:
             xp = numpy.linspace(start=xmin, stop=xmax, num=numpix)
-            yp = fiberdict.polynomial(xp)
+            # As in extraction, shift the whole fiber by its offset at the reference column.
+            center = fiberdict.polynomial
+            offset = obj.global_offset(center(obj.ref_column))
+            yp = center(xp) + offset
             if rawimage:
                 lcut = yp > 2056.5
                 yp[lcut] += 100

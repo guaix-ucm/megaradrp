@@ -9,6 +9,7 @@
 
 import json
 import pathlib
+from io import StringIO
 from tempfile import NamedTemporaryFile
 
 import numpy
@@ -150,6 +151,23 @@ def test_query_ds9(tmpdir, tracemap_data):
     with p.open("w") as ds9reg:
         tracemap_data.to_ds9_reg(ds9reg)
     assert True
+
+
+@pytest.mark.parametrize("rawimage, x, y", [(False, 1, 2058), (True, 51, 2158)])
+def test_ds9_global_offset(rawimage, x, y):
+    tracemap = tm.TraceMap()
+    tracemap.tags = {"insmode": "LCB", "vph": "LR-R"}
+    tracemap.contents = [tm.GeometricTrace(fibid=7, boxid=1, start=0, stop=2, fitparms=[2047, 1])]
+    tracemap.ref_column = 1
+    # The center at the reference column is 2048. The resulting 10-pixel
+    # shift moves the entire trace above the gap in the raw image.
+    tracemap.global_offset = nppol.Polynomial([2, 1 / 256])
+    ds9reg = StringIO()
+    tracemap.to_ds9_reg(ds9reg, rawimage=rawimage, numpix=2, fibid_at=x + 1)
+
+    line, label = ds9reg.getvalue().splitlines()[-2:]
+    assert list(map(float, line.split()[1:5])) == [x, y, x + 2, y + 2]
+    assert list(map(float, label.split()[1:3])) == [x + 1, y + 1]
 
 
 def test_geotrace_flags():
