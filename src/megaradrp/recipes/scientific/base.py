@@ -155,18 +155,29 @@ class ImageRecipe(MegaraBaseRecipe):
             self.logger.warning("the cosmic rays can not be found with only one image")
             return
         text = ", ".join(str(count) for count in crmean.counts)
+        if crmean.negative:
+            self.logger.info("%d rows with a negative level, their cosmic rays are not counted", crmean.negative)
         if not crmean.reliable:
-            limits = ", ".join(f"{limit:.0f}" for limit in crmean.limits)
-            self.logger.warning(
-                "too many pixels look like cosmic rays (%s in each image, the maximum is %s): the images are not "
-                "equivalent, they are combined with the median instead of '%s'",
-                text,
-                limits,
-                METHOD_NAME,
-            )
+            if crmean.damaged:
+                self.logger.warning(
+                    "%d rows have a negative level in some image: it may be damaged, the images are combined with "
+                    "the median instead of '%s'",
+                    crmean.negative,
+                    METHOD_NAME,
+                )
+                hdr.add_history(f"Method {METHOD_NAME} not used, rows with a negative level: {crmean.negative}")
+            else:
+                limits = ", ".join(f"{limit:.0f}" for limit in crmean.limits)
+                self.logger.warning(
+                    "too many pixels look like cosmic rays (%s in each image, the maximum is %s): the images are not "
+                    "equivalent, they are combined with the median instead of '%s'",
+                    text,
+                    limits,
+                    METHOD_NAME,
+                )
+                hdr.add_history(f"Method {METHOD_NAME} not used, too many pixels in each image: {text}")
             if len(crmean.counts) == 2:
                 self.logger.warning("the median of two images does not remove their cosmic rays")
-            hdr.add_history(f"Method {METHOD_NAME} not used, too many pixels in each image: {text}")
             return
         self.logger.info("pixels with cosmic rays in each image, not used in the mean: %s", text)
         hdr.add_history(f"Pixels with cosmic rays in each image: {text}")

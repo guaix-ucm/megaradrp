@@ -58,10 +58,16 @@ RSS (:mod:`megaradrp.processing.pixmask`): another cosmic ray there can not be f
 
 The number of pixels with cosmic rays grows with the exposure time
 (:func:`typical_number`). If an image has many more, over :func:`maximum_number`,
-the images are not equivalent: an object that is in other fibers, a large change of
-its flux or a different level of the first rows read. The masks are not reliable, so
-the images are combined with the median, with a warning. It is rare, less than 0.5 %
-of the groups of images of the public archive.
+the images are not equivalent: an object that is in other fibers, or a large change of
+its flux. The masks are not reliable, so the images are combined with the median, with a
+warning. It is rare, less than 0.5 % of the groups of images of the public archive.
+
+In some images the first rows read, at the borders of the detector, have a level under
+zero. The same rows of the other images look like cosmic rays, up to hundreds of thousands
+of pixels, but there are no fibers in them. They are found with their level, since the
+light can not be negative (:func:`negative_rows`), and they do not count in the number of
+pixels. If there are many (:data:`MAX_NEGATIVE_ROWS`), the image is damaged, and the masks
+are not reliable either.
 
 It is the default method of the standard star recipes: the median loses light of a
 star that moves between the exposures. The scientific recipes use it with
@@ -100,6 +106,10 @@ MAX_LINE_RATIO = 2.0
 TYPICAL_PIXELS = (1000.0, 38.0)
 #: Maximum number of pixels with cosmic rays, relative to the typical one
 MAX_TYPICAL_RATIO = 2.5
+#: Median of a row under which its level is wrong, in electrons
+NEGATIVE_LEVEL = -5.0
+#: Maximum fraction of rows with a negative level in a group of images
+MAX_NEGATIVE_ROWS = 0.05
 # columns of the running median of the rows
 SCALE_COLUMNS = 101
 # columns of the running median measured, one of each SCALE_STEP
@@ -432,6 +442,31 @@ def maximum_number(exptime):
     return MAX_TYPICAL_RATIO * typical_number(exptime)
 
 
+def negative_rows(arrays, gain1, gain2):
+    """Rows whose level is negative in any of the images, under :data:`NEGATIVE_LEVEL`
+
+    Parameters
+    ----------
+    arrays : list of numpy.ndarray
+        Images, trimmed, over the bias and in ADU.
+    gain1, gain2 : float
+        Gains of the amplifiers 1 (lower half of the image) and 2 (upper
+        half), in electrons per ADU.
+
+    Returns
+    -------
+    numpy.ndarray of bool
+        Its shape is (nrows,).
+    """
+    level = NEGATIVE_LEVEL / row_gains(arrays[0].shape[0], gain1, gain2)[:, 0]
+    return numpy.any([numpy.median(array[:, ::SCALE_STEP], axis=1) < level for array in arrays], axis=0)
+
+
+def too_many_negative_rows(rows):
+    """True if the fraction of `rows` with a negative level is over :data:`MAX_NEGATIVE_ROWS`"""
+    return bool(numpy.mean(rows) > MAX_NEGATIVE_ROWS)
+
+
 def masked_mean(images, scales, masks):
     """Mean of the images without the masked pixels
 
@@ -484,10 +519,16 @@ class CosmicRayMean:
     Attributes
     ----------
     counts : list of int
-        Number of pixels masked in each image.
+        Number of pixels masked in each image, without the rows with a negative level.
+    negative : int
+        Number of rows with a negative level in some image, see :func:`negative_rows`.
+    damaged : bool
+        True if there are too many rows with a negative level, see
+        :func:`too_many_negative_rows`.
     reliable : bool
-        False if any of the images has more pixels masked than its limit. Then
-        the masks are not used, and `repaired` and `saturated` are None.
+        With `limits`, False if any of the images has more pixels masked than its limit,
+        or if they are `damaged`. Then the masks are not used, and `repaired` and
+        `saturated` are None.
     replaced : int
         Number of saturated pixels of the images that are not used.
     repaired : numpy.ndarray of bool
@@ -504,6 +545,8 @@ class CosmicRayMean:
         self.rnoise = rnoise
         self.limits = limits
         self.counts = []
+        self.negative = 0
+        self.damaged = False
         self.reliable = True
         self.replaced = 0
         self.repaired = None
@@ -517,8 +560,11 @@ class CosmicRayMean:
         flagged = numpy.zeros(shape, dtype=bool)
         counts = numpy.zeros(len(arrays), dtype=int)
         replaced = 0
+        negative = negative_rows(arrays, *self.gains)
+        self.negative = int(numpy.count_nonzero(negative))
+        self.damaged = too_many_negative_rows(negative)
         for rows, images, scales, cosmic, saturated, measured in _masked_blocks(arrays, *self.gains, self.rnoise):
-            counts += numpy.count_nonzero(cosmic, axis=(1, 2))
+            counts += numpy.count_nonzero(cosmic[:, ~negative[rows]], axis=(1, 2))
             # the saturated pixels are not used if there is any good value
             good = ~(cosmic | saturated).all(axis=0) & measured[:, numpy.newaxis]
             unused = saturated & ~cosmic & good
@@ -531,7 +577,8 @@ class CosmicRayMean:
             flagged[rows] = (saturated & ~cosmic & ~unused).any(axis=0)
         self.counts = counts.tolist()
         if self.limits is not None:
-            self.reliable = all(count <= limit for count, limit in zip(self.counts, self.limits, strict=True))
+            few = all(count <= limit for count, limit in zip(self.counts, self.limits, strict=True))
+            self.reliable = few and not self.damaged
         if not self.reliable:
             self.__name__ = combine.median.__name__
             return combine.median(arrays, dtype=dtype)

@@ -6,6 +6,7 @@ from megaradrp.processing.cosmicrays import (
     cosmic_ray_masks,
     find_cosmic_rays,
     maximum_number,
+    negative_rows,
     row_scales,
 )
 
@@ -180,6 +181,35 @@ def test_limits(limits, reliable):
     assert numpy.allclose(result[0], numpy.median(adu(images), axis=0)) != reliable
     assert combine.__name__ == ("meancr_auto" if reliable else "median")
     assert (combine.repaired is None) != reliable
+
+
+def test_negative_rows():
+    """The rows with a negative level in an image are masked in the others, but they do not count"""
+    images = make_images()
+    images[0, :2] -= 15
+    images[1, 30:33, 100:103] += 3000
+    assert numpy.flatnonzero(negative_rows(adu(images), *GAINS)).tolist() == [0, 1]
+    assert masks_of(images)[1:, :2].sum() > 100
+    combine = CosmicRayMean(*GAINS, limits=[50, 50, 50])
+    combine(adu(images))
+    assert combine.negative == 2
+    assert combine.counts[1] == pytest.approx(9, abs=5)
+    assert combine.reliable and not combine.damaged
+
+
+def test_too_many_negative_rows():
+    """An image with many rows with a negative level is damaged, the result is the median"""
+    images = make_images()
+    images[0, 30:36] -= 15
+    combine = CosmicRayMean(*GAINS, limits=[1e6] * 3)
+    result = combine(adu(images))
+    assert combine.negative == 6
+    assert combine.damaged and not combine.reliable
+    assert numpy.allclose(result[0], numpy.median(adu(images), axis=0))
+    # the limits are not used
+    combine = CosmicRayMean(*GAINS)
+    combine(adu(images))
+    assert combine.damaged and combine.reliable
 
 
 def test_star_saturated_in_an_image():

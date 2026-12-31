@@ -180,3 +180,16 @@ def test_too_many_cosmic_rays(caplog):
     assert hdul[1].header["CRNTYP"] == 1380
     assert "b.fits has 5000 pixels" in caplog.text
     assert "a.fits" not in caplog.text
+
+
+def test_negative_rows(caplog):
+    """They do not count in the warning of too many cosmic rays, but they have their own if there are many"""
+    header = fits.Header({"UUID": "a", "EXPTIME": 10.0})
+    masks = numpy.zeros((2, 100, 100), dtype=bool)
+    masks[1, :50] = True
+    negative = numpy.arange(100) < 50
+    hdul = crmasks.masks_to_hdul(masks, [header, header], ["a.fits", "b.fits"], negative=negative)
+    assert hdul[0].header["CRNROWS"] == 50
+    assert hdul[2].header["CRNPIX"] == 5000
+    assert "b.fits" not in caplog.text
+    assert "50 rows have a negative level" in caplog.text

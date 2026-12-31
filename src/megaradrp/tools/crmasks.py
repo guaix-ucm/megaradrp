@@ -26,7 +26,9 @@ its raw image. The recipes use the file with ``method: meancr`` and its path in
 
 The number of cosmic rays only depends on the exposure time. There is a warning if
 an image has many more pixels than expected: probably the images are not equivalent,
-because the target is not in one of them, or its flux or position changes. A mask
+because the target is not in one of them, or its flux or position changes. The rows
+with a negative level in some image, at the borders of the detector, are not counted;
+their number is in the keyword ``CRNROWS``, and there is a warning if there are many. A mask
 without the warning can have errors too: see :mod:`megaradrp.tools.review_crmasks` to
 review and correct the masks.
 """
@@ -150,8 +152,14 @@ def load_images(paths, **calibrations):
     return headers, arrays, (gain1, gain2), used
 
 
-def masks_to_hdul(masks, headers, names, calibrations=None):
-    """FITS file with the mask of each image, and the keywords in `calibrations`"""
+def masks_to_hdul(masks, headers, names, calibrations=None, negative=None):
+    """FITS file with the mask of each image, and the keywords in `calibrations`
+
+    The rows in `negative`, a boolean array, do not count in the warning of too many
+    cosmic rays: see :func:`megaradrp.processing.cosmicrays.negative_rows`.
+    """
+    if negative is None:
+        negative = numpy.zeros(masks.shape[1], dtype=bool)
     hdul = fits.HDUList([fits.PrimaryHDU()])
     hdr = hdul[0].header
     hdr["INSTRUME"] = "MEGARA"
@@ -164,6 +172,9 @@ def masks_to_hdul(masks, headers, names, calibrations=None):
     hdr["CRNSIGMA"] = (cosmicrays.NSIGMA, "Minimum excess over the others, in sigmas")
     hdr["CRMINFR"] = (cosmicrays.MIN_FRACTION, "Minimum excess, fraction of the signal")
     hdr["CRNIMG"] = (len(masks), "Number of images")
+    hdr["CRNROWS"] = (int(numpy.count_nonzero(negative)), "Rows with a negative level in some image")
+    if cosmicrays.too_many_negative_rows(negative):
+        _logger.warning("%d rows have a negative level in some image: it may be damaged", hdr["CRNROWS"])
     for key, value in (calibrations or {}).items():
         hdr[key] = (value, "Calibration applied")
     for idx in range(1, len(masks) + 1):
@@ -187,11 +198,12 @@ def masks_to_hdul(masks, headers, names, calibrations=None):
         number, typical = int(numpy.count_nonzero(mask)), cosmicrays.typical_number(exptime)
         hdu.header["CRNPIX"] = (number, "Pixels with cosmic rays")
         hdu.header["CRNTYP"] = (round(typical), "Typical number for the exposure time")
-        if number > cosmicrays.maximum_number(exptime):
+        counted = int(numpy.count_nonzero(mask[~negative]))
+        if counted > cosmicrays.maximum_number(exptime):
             _logger.warning(
                 "%s has %d pixels with cosmic rays, the typical number is %d: check that the images are equivalent",
                 name,
-                number,
+                counted,
                 typical,
             )
         hdul.append(hdu)
@@ -227,7 +239,7 @@ def compute_crmasks(paths, master_bpm=None, master_bias=None, master_slitflat=No
         paths, master_bpm=master_bpm, master_bias=master_bias, master_slitflat=master_slitflat
     )
     masks = cosmicrays.cosmic_ray_masks(arrays, *gains)
-    return masks_to_hdul(masks, headers, names, used)
+    return masks_to_hdul(masks, headers, names, used, cosmicrays.negative_rows(arrays, *gains))
 
 
 def add_calibration_arguments(parser):

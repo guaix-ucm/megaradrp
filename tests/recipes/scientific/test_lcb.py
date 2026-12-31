@@ -333,6 +333,31 @@ def test_base_run_meancr_auto_not_reliable(monkeypatch, caplog, nimages):
     assert ("does not remove their cosmic rays" in caplog.text) == (nimages == 2)
 
 
+def test_base_run_meancr_auto_damaged(monkeypatch, caplog):
+    """With many rows with a negative level in an image, the reduction is the one of the median, with a warning"""
+    frames = [make_frame(), make_frame(), make_frame()]
+    frames[1][0].data[3:5] = -20
+    images = []
+
+    def reduction_1d(img, *args, offset):
+        images.append(img)
+        return empty_rss()
+
+    recipe = LCBImageRecipe()
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: [IDENTITY, IDENTITY])
+    monkeypatch.setattr(recipe, "run_reduction_1d", reduction_1d)
+    monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: None)
+    rinput = make_base_input(method="meancr_auto")
+    rinput.obresult.frames = [OpenFrame(frame) for frame in frames]
+    recipe.base_run(rinput)
+    assert (images[0][0].data == 1).all()
+    history = str(images[0][0].header["HISTORY"])
+    assert "Combined 3 images using 'median'" in history
+    assert "Method meancr_auto not used, rows with a negative level: 2" in history
+    assert "2 rows have a negative level in some image" in caplog.text
+    assert "too many pixels" not in caplog.text
+
+
 def test_base_run_meancr_auto_saturated(monkeypatch, caplog):
     """The pixels saturated in an image are replaced with the others, and recorded"""
     recipe = LCBImageRecipe()
