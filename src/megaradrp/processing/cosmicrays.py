@@ -78,10 +78,15 @@ star that moves between the exposures. The scientific recipes use it with
 The cosmic rays belong to the raw image, so they can be found only once:
 :func:`cosmic_ray_masks` returns the mask of each image, without combining them.
 The script ``megaradrp-crmasks`` saves them (:mod:`megaradrp.tools.crmasks`).
+
+The masks are only valid for the images they were computed with. The files of masks have
+the UUID of these images, and the recipes check them before the combination
+(:func:`check_masks_images`).
 """
 
 import numpy
 from numina.array import combine
+from numina.exceptions import RecipeError
 from scipy.ndimage import binary_dilation, maximum_filter, median_filter, uniform_filter1d
 
 from megaradrp.processing.saturation import saturation_level
@@ -465,6 +470,70 @@ def negative_rows(arrays, gain1, gain2):
 def too_many_negative_rows(rows):
     """True if the fraction of `rows` with a negative level is over :data:`MAX_NEGATIVE_ROWS`"""
     return bool(numpy.mean(rows) > MAX_NEGATIVE_ROWS)
+
+
+def masks_images(hdul):
+    """UUIDs of the raw images of a file of masks, in the order of the masks
+
+    They are in the keyword ``IMGUUID`` of each mask (``megaradrp-crmasks``), or in the
+    ``HISTORY`` (``MegaraCrDetection``), after the line that separates the images.
+
+    Returns
+    -------
+    list of str
+        Empty if the file does not have the UUIDs, as the masks made with other programs.
+    """
+    masks = [hdu for hdu in hdul if hdu.name.startswith("CRMASK")]
+    ids = [hdu.header.get("IMGUUID") for hdu in masks]
+    if ids and None not in ids:
+        return ids
+    history = list(hdul[0].header.get("HISTORY", []))
+    return [
+        line.removeprefix("Image ").strip()
+        for before, line in zip(history, history[1:])
+        if before == "---" and line.startswith("Image ")
+    ]
+
+
+def check_masks_images(hdul, images, logger):
+    """Check that the masks in `hdul` are of the images that are combined
+
+    Parameters
+    ----------
+    hdul : astropy.io.fits.HDUList
+        The masks of cosmic rays.
+    images : list of str
+        UUIDs of the raw images, in the order of the combination.
+    logger : logging.Logger
+        For the warning if the masks do not have the UUIDs of their images.
+
+    Raises
+    ------
+    RecipeError
+        If the masks are of other images, or of the same ones in other order.
+    """
+    name = hdul[0].header.get("UUID", "without UUID")
+    expected = masks_images(hdul)
+    if not expected:
+        number = sum(hdu.name.startswith("CRMASK") for hdu in hdul)
+        if number and number != len(images):
+            raise RecipeError(f"the crmasks {name} are of {number} images, but {len(images)} are combined")
+        logger.warning(
+            "the crmasks %s do not have the UUID of their images: check that they are the images combined, "
+            "in the same order",
+            name,
+        )
+        return
+    if expected == images:
+        return
+    if sorted(expected) == sorted(str(image) for image in images):
+        reason = "are of the same images in other order"
+    else:
+        reason = "are of other images"
+    raise RecipeError(
+        f"the crmasks {name} {reason}: the masks are of {', '.join(expected)}, "
+        f"the images combined are {', '.join(str(image) for image in images)}"
+    )
 
 
 def masked_mean(images, scales, masks):

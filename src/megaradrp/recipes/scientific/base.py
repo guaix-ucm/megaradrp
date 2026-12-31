@@ -16,13 +16,13 @@ from numina.core.requirements import ObservationResultRequirement
 from numina.util.flow import SerialFlow
 from numina.array import combine
 from numina.array.dqflags import DQFlag
-from numina.processing.combine import basic_processing_with_combination
+from numina.processing.combine import CRMASK_METHODS, basic_processing_with_combination
 
 from megaradrp.core.recipe import MegaraBaseRecipe
 import megaradrp.requirements as reqs
 
 from megaradrp.processing.aperture import ApertureExtractor, shift_traces
-from megaradrp.processing.cosmicrays import METHOD_NAME, CosmicRayMean, maximum_number
+from megaradrp.processing.cosmicrays import METHOD_NAME, CosmicRayMean, check_masks_images, maximum_number
 from megaradrp.processing.wavecalibration import WavelengthCalibrator
 from megaradrp.processing.fiberflat import FlipLR, FiberFlatCorrector
 from megaradrp.processing.trimover import image_gains
@@ -57,6 +57,9 @@ class ImageRecipe(MegaraBaseRecipe):
     has less noise, without the cosmic rays of each image, see
     :mod:`megaradrp.processing.cosmicrays`. If too many pixels of an image look like
     cosmic rays, there is a warning and the median is used.
+
+    The methods that use the masks in ``crmasks`` need the masks of the images of the
+    observing block, in the same order. With the masks of other images, the recipe stops.
     """
 
     #: Warn if the light changes between the images, see :mod:`megaradrp.processing.objectlight`
@@ -85,6 +88,9 @@ class ImageRecipe(MegaraBaseRecipe):
     crmasks = reqs.CRMasksRequirement(optional=True)
 
     def base_run(self, rinput):
+
+        if rinput.method in CRMASK_METHODS and rinput.crmasks is not None:
+            self.check_crmasks(rinput.crmasks, rinput.obresult.frames)
 
         # 2D reduction
         flow1 = self.init_filters(rinput, rinput.obresult.configuration)
@@ -148,6 +154,15 @@ class ImageRecipe(MegaraBaseRecipe):
         self.save_intermediate_img(reduced_rss, "reduced_rss.fits")
 
         return reduced2d, reduced_rss
+
+    def check_crmasks(self, crmasks, frames):
+        """Raise a RecipeError if the masks of cosmic rays are not of the raw images in `frames`"""
+        images = []
+        for frame in frames:
+            with frame.open() as hdul:
+                images.append(hdul[0].header.get("UUID"))
+        with crmasks.open() as hdul:
+            check_masks_images(hdul, images, logger=self.logger)
 
     def report_cosmic_rays(self, hdr, crmean):
         """Record in the log and in the header the pixels with cosmic rays of each image"""

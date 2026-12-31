@@ -6,6 +6,7 @@ import numpy
 import pytest
 from numina.array.dqflags import DQFlag
 from numina.core import DataFrame
+from numina.exceptions import RecipeError
 from numina.util.node import Node
 
 import megaradrp.recipes.scientific.base as base
@@ -290,6 +291,44 @@ def test_base_run_meancr_auto(monkeypatch, caplog):
     assert reduced2d[0].header["SATNPIX"] == 0
     assert "Pixels with cosmic rays in each image: 0, 2, 1" in str(reduced2d[0].header["HISTORY"])
     assert "not used in the mean: 0, 2, 1" in caplog.text
+
+
+@pytest.mark.parametrize("method, checked", [("meancr", True), ("mediancr", True), ("median", False)])
+def test_base_run_crmasks(monkeypatch, method, checked):
+    """With the masks of other images the recipe stops before the reduction"""
+    recipe = LCBImageRecipe()
+    frames = [make_frame() for _ in range(3)]
+    for frame, name in zip(frames, "abc"):
+        frame[0].header["UUID"] = name
+    calls = []
+
+    def combination(rinput, flows, method, method_kwargs):
+        calls.append(method.__name__)
+        return combine_frames(*frames)(rinput, flows, method, method_kwargs)
+
+    monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: FLOWS)
+    monkeypatch.setattr(base, "basic_processing_with_combination", combination)
+    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, **kwds: empty_rss())
+    monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: None)
+
+    def reduce(images):
+        masks = fits.HDUList([fits.PrimaryHDU()])
+        for idx, image in enumerate(images, 1):
+            masks.append(fits.ImageHDU(numpy.zeros((10, 10), dtype="uint8"), name=f"CRMASK{idx}"))
+            masks[-1].header["IMGUUID"] = image
+        rinput = make_base_input(method=method, crmasks=OpenFrame(masks))
+        rinput.obresult.frames = [OpenFrame(frame) for frame in frames]
+        recipe.base_run(rinput)
+
+    reduce("abc")
+    assert calls == [method]
+    if checked:
+        with pytest.raises(RecipeError, match="are of other images"):
+            reduce("xyz")
+        assert calls == [method]
+    else:
+        reduce("xyz")
+        assert calls == [method, method]
 
 
 @pytest.mark.parametrize("nimages", [2, 3])

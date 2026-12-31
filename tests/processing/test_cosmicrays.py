@@ -1,10 +1,16 @@
+import logging
+
+import astropy.io.fits as fits
 import numpy
 import pytest
+from numina.exceptions import RecipeError
 
 from megaradrp.processing.cosmicrays import (
     CosmicRayMean,
+    check_masks_images,
     cosmic_ray_masks,
     find_cosmic_rays,
+    masks_images,
     maximum_number,
     negative_rows,
     row_scales,
@@ -310,3 +316,46 @@ def test_cosmic_ray_masks(nimages):
 def test_cosmic_ray_masks_one_image():
     with pytest.raises(ValueError, match="at least two images"):
         cosmic_ray_masks(adu(make_images(1)), *GAINS)
+
+
+def make_masks_file(images, origin):
+    """File of masks as those of the recipe, of the script, or without the UUIDs of the images"""
+    primary = fits.PrimaryHDU()
+    primary.header["UUID"] = "masks"
+    hdul = fits.HDUList([primary])
+    for idx, image in enumerate(images, 1):
+        hdu = fits.ImageHDU(numpy.zeros((2, 2), dtype="uint8"), name=f"CRMASK{idx}")
+        if origin == "script":
+            hdu.header["IMGUUID"] = image
+        elif origin == "recipe":
+            primary.header["HISTORY"] = "---"
+            primary.header["HISTORY"] = f"Image {image}"
+            # the history of each image, it could be a combination
+            primary.header["HISTORY"] = "Image other"
+        hdul.append(hdu)
+    return hdul
+
+
+@pytest.mark.parametrize("origin", ["recipe", "script"])
+def test_check_masks_images(caplog, origin):
+    logger = logging.getLogger("test")
+    hdul = make_masks_file(["a", "b", "c"], origin)
+    assert masks_images(hdul) == ["a", "b", "c"]
+    check_masks_images(hdul, ["a", "b", "c"], logger)
+    assert not caplog.records
+    with pytest.raises(RecipeError, match="crmasks masks are of the same images in other order"):
+        check_masks_images(hdul, ["b", "a", "c"], logger)
+    for images in (["a", "b", "d"], ["a", "b"], ["a", "b", "c", "d"], ["a", "b", None]):
+        with pytest.raises(RecipeError, match="are of other images: the masks are of a, b, c, the images"):
+            check_masks_images(hdul, images, logger)
+
+
+def test_check_masks_images_unknown(caplog):
+    """Without the UUIDs there is a warning, and the number of images is checked"""
+    logger = logging.getLogger("test")
+    hdul = make_masks_file(["a", "b", "c"], "other")
+    assert masks_images(hdul) == []
+    check_masks_images(hdul, ["a", "b", "c"], logger)
+    assert "the crmasks masks do not have the UUID of their images" in caplog.text
+    with pytest.raises(RecipeError, match="are of 3 images, but 2 are combined"):
+        check_masks_images(hdul, ["a", "b"], logger)
