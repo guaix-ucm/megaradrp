@@ -1,5 +1,5 @@
 #
-# Copyright 2017-2021 Universidad Complutense de Madrid
+# Copyright 2017-2027 Universidad Complutense de Madrid
 #
 # This file is part of Megara DRP
 #
@@ -16,6 +16,9 @@ import numpy
 
 def to_ds9_reg(obj, ds9reg, rawimage=False, numpix=100, fibid_at=0):
     """Transform fiber traces to ds9-region format.
+
+    The traces are drawn where the spectra are extracted, with the ``global_offset``
+    of `obj` evaluated at the position of each trace in ``ref_column``.
 
     Parameters
     ----------
@@ -60,9 +63,11 @@ def to_ds9_reg(obj, ds9reg, rawimage=False, numpix=100, fibid_at=0):
         # skip fibers without trace
         if fiberdict.valid:
             xp = numpy.linspace(start=xmin, stop=xmax, num=numpix)
-            yp = fiberdict.polynomial(xp)
+            center = fiberdict.polynomial
+            yp = center(xp) + obj.global_offset(center(obj.ref_column))
             if rawimage:
-                lcut = yp > 2056.5
+                # the rows, from 0, over the overscan between the two halves of the detector
+                lcut = yp > 2055.5
                 yp[lcut] += 100
             for i in range(len(xp) - 1):
                 x1 = xp[i] + ix_offset

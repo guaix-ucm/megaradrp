@@ -7,6 +7,7 @@
 # License-Filename: LICENSE.txt
 #
 
+import io
 import json
 import pathlib
 from tempfile import NamedTemporaryFile
@@ -18,6 +19,7 @@ import pytest
 
 from megaradrp.datatype import MegaraDataType
 import megaradrp.products.tracemap as tm
+from megaradrp.products.modelmap import GeometricModel, ModelMap
 
 state1 = {"fibid": 100, "boxid": 12, "start": 1000, "stop": 2000}
 
@@ -145,11 +147,55 @@ def test_query_fields():
     assert tracemap.query_expr.tags() == {"insmode", "vph"}
 
 
-def test_query_ds9(tmpdir, tracemap_data):
-    p = tmpdir.join("ds9.reg")
-    with p.open("w") as ds9reg:
-        tracemap_data.to_ds9_reg(ds9reg)
-    assert True
+def read_regions(text):
+    """The lines, with a row (x1, y1, x2, y2) each, and the positions of the labels"""
+    rows = [line.split() for line in text.splitlines()]
+    lines = [[float(value) for value in row[1:5]] for row in rows if row[:1] == ["line"]]
+    labels = [[float(value) for value in row[1:3]] for row in rows if row[:1] == ["text"]]
+    return numpy.array(lines), numpy.array(labels)
+
+
+def make_map(kind, coeffs, offset):
+    """A TraceMap or a ModelMap with one fiber"""
+    center = nppol.Polynomial(coeffs)
+    if kind == "trace":
+        result = tm.TraceMap(instrument="MEGARA")
+        result.contents = [tm.GeometricTrace(1, 1, 4, 4090, fitparms=list(coeffs))]
+    else:
+        result = ModelMap(instrument="MEGARA")
+        result.contents = [GeometricModel(1, 1, 4, 4090, model={"params": {"mean": center}})]
+    result.tags = {"insmode": "LCB", "vph": "LR-R"}
+    result.ref_column = 1000
+    result.global_offset = nppol.Polynomial(offset)
+    return result, center
+
+
+@pytest.mark.parametrize("kind", ["trace", "model"])
+@pytest.mark.parametrize("offset", [[0.0], [2.5], [-3.0, 0.01]])
+def test_ds9_offset(kind, offset):
+    """The regions are drawn with the offset of the extraction, one for each fiber"""
+    traces, center = make_map(kind, [300.0, 0.01], offset)
+    out = io.StringIO()
+    traces.to_ds9_reg(out, fibid_at=2048)
+    lines, labels = read_regions(out.getvalue())
+    # the trace is at 310 in the reference column
+    expected = center + nppol.Polynomial(offset)(310.0)
+    assert len(lines) == 99
+    assert lines[:, 1] == pytest.approx(expected(lines[:, 0] - 1) + 1)
+    assert lines[:, 3] == pytest.approx(expected(lines[:, 2] - 1) + 1)
+    assert labels[:, 1] == pytest.approx(expected(labels[:, 0] - 1) + 1)
+
+
+@pytest.mark.parametrize("row, offset, raw", [(2055, 0, 2056), (2056, 0, 2157), (2050, 6, 2157), (2060, -5, 2056)])
+def test_ds9_raw_image(row, offset, raw):
+    """The overscan between the halves of the detector is added with the offset already applied"""
+    traces, _ = make_map("trace", [float(row)], [float(offset)])
+    out = io.StringIO()
+    traces.to_ds9_reg(out, rawimage=True, fibid_at=2048)
+    lines, labels = read_regions(out.getvalue())
+    assert lines[0, 0] == 4 + 51
+    assert numpy.all(lines[:, [1, 3]] == raw)
+    assert labels[0, 1] == raw
 
 
 def test_geotrace_flags():
