@@ -69,3 +69,19 @@ Type Keyword   Example                    Explanation
  F   FIBmmm_X   -0.4646226291303512      X position of the fiber in the focal plane
  F   FIBmmm_Y   63.63025                 Y position of the fiber in the focal plane
 ==== ========  ========================  ============================================
+
+Zero point of the wavelength calibration
+----------------------------------------
+
+The recipes of the scientific observations and of the standard stars compare the sky lines with the
+wavelength calibration, see :mod:`megaradrp.processing.skylines`. The result is in the primary
+header of the RSS. The offsets are in pixels of the detector, and the wavelengths are not corrected.
+
+==== ========  ========================  ============================================
+Type Keyword   Example                    Explanation
+==== ========  ========================  ============================================
+ I   WLSKYN    6                         Sky lines used, 0 if the offset is not measured
+ R   WLSKYOFF  0.312                     Sky lines minus wavelength calibration, centre of the slit
+ R   WLSKYERR  0.009                     Error of WLSKYOFF
+ R   WLSKYTLT  0.205                     Change of WLSKYOFF from the centre to the last fiber
+==== ========  ========================  ============================================

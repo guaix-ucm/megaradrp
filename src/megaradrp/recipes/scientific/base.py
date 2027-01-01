@@ -34,6 +34,7 @@ from megaradrp.processing.objectlight import ObjectLight, report_light
 from megaradrp.processing.pixmask import pixmask_hdu
 from megaradrp.processing.saturation import SaturationCounter, report_saturation
 from megaradrp.processing.sky import subtract_sky, subtract_sky_rss
+from megaradrp.processing.skylines import SkyLinesCheck
 
 #: Combination methods of the scientific and standard star recipes
 COMBINATION_METHODS = ["mean", "median", "sigmaclip", "mediancr", "meancrt", "meancr", "meancr2", METHOD_NAME]
@@ -51,6 +52,10 @@ class ImageRecipe(MegaraBaseRecipe):
     :mod:`megaradrp.processing.saturation`. Their flux is not corrected.
     The flux lost by the non-linearity of the detector is only estimated, see
     :mod:`megaradrp.processing.nonlinearity`.
+
+    The zero point of the wavelength calibration is checked with the sky lines, with a
+    warning if it is off by more than half a pixel, see
+    :mod:`megaradrp.processing.skylines`. The wavelengths are not corrected.
 
     By default the images are combined with the median. With ``method: meancr_auto``,
     the default in the standard star recipes, they are combined with the mean, which
@@ -208,6 +213,7 @@ class ImageRecipe(MegaraBaseRecipe):
         correctors = []
         correctors.append(ApertureExtractor(tracemap, self.datamodel, offset=offset))
         correctors.append(FlipLR())
+        correctors.append(SkyLinesCheck(wlcalib, self.datamodel, logger=self.logger))
         correctors.append(WavelengthCalibrator(wlcalib, self.datamodel))
         correctors.append(FiberFlatCorrector(fiberflat.open(), self.datamodel))
 

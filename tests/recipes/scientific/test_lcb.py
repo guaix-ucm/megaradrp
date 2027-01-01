@@ -528,7 +528,8 @@ def test_run_reduction_1d(monkeypatch, twilight):
 
         return Corrector
 
-    for name in ["ApertureExtractor", "FlipLR", "WavelengthCalibrator", "FiberFlatCorrector", "TwilightCorrector"]:
+    names = ["ApertureExtractor", "FlipLR", "SkyLinesCheck", "WavelengthCalibrator"]
+    for name in names + ["FiberFlatCorrector", "TwilightCorrector"]:
         monkeypatch.setattr(base, name, corrector(name))
 
     class Opener:
@@ -538,7 +539,7 @@ def test_run_reduction_1d(monkeypatch, twilight):
     recipe = LCBImageRecipe()
     img = fits.HDUList([fits.PrimaryHDU(numpy.ones((5, 5)))])
     result = recipe.run_reduction_1d(img, "traces", "wlcalib", Opener(), Opener() if twilight else None, offset=[0.0])
-    expected = ["ApertureExtractor", "FlipLR", "WavelengthCalibrator", "FiberFlatCorrector"]
+    expected = names + ["FiberFlatCorrector"]
     if twilight:
         expected.append("TwilightCorrector")
     assert calls == expected

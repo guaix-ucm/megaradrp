@@ -12,6 +12,12 @@
 .. automodule:: megaradrp.processing.wavecalibration
    :members:
 
+:mod:`megaradrp.processing.skylines` --- Zero point of the wavelength calibration
+---------------------------------------------------------------------------------
+
+.. automodule:: megaradrp.processing.skylines
+   :members:
+
 :mod:`megaradrp.processing.bias` --- Bias correction
 ----------------------------------------------------
 
