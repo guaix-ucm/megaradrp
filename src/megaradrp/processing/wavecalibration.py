@@ -20,7 +20,7 @@ if sys.version_info[:2] <= (3, 10):
     datetime.UTC = datetime.timezone.utc
 
 import numpy
-from numpy.polynomial.polynomial import polyval
+from numpy.polynomial.polynomial import Polynomial, polyval
 import astropy.wcs
 import astropy.io.fits as fits
 
@@ -53,6 +53,19 @@ class SimpleWcs1D:
         w.wcs.crval = [self.crval, 0.0]
         w.wcs.ctype = ["AWAV", " "]
         return w
+
+
+def shift_wavelengths(solutionwl, offset):
+    """The calibration with an additional `offset`, which is subtracted from the wavelengths
+
+    `offset` is a list with the coefficients of a polynomial in the number of the
+    fiber, in Angstrom. The calibration is not modified.
+    """
+    if not numpy.any(offset):
+        return solutionwl
+    solutionwl = copy.copy(solutionwl)
+    solutionwl.global_offset = solutionwl.global_offset + Polynomial(offset)
+    return solutionwl
 
 
 class WavelengthCalibrator(Corrector):
@@ -172,7 +185,7 @@ def calibrate_wl_rss(rss, solutionwl, npix, targetwcs, dtype="float32", span=0, 
     _logger.debug("Add calibration headers")
     hdr["NUM-WAV"] = solutionwl.calibid
     hdr["history"] = f"Wavelength calibration with {solutionwl.calibid}"
-    hdr["history"] = "Aperture extraction offsets are {}".format(solutionwl.global_offset.coef.tolist())
+    hdr["history"] = "Wavelength offsets are {}".format(solutionwl.global_offset.coef.tolist())
     hdr["history"] = f"Wavelength calibration time {datetime.datetime.now(datetime.UTC).isoformat()}"
     hdr["history"] = f"Resample span={span}"
     # Update UUID

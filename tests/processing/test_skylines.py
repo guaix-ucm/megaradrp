@@ -12,6 +12,7 @@ from megaradrp.processing.skylines import (
     report_sky_offset,
     sky_lines,
 )
+from megaradrp.processing.wavecalibration import shift_wavelengths
 from megaradrp.products.wavecalibration import FiberSolutionArcCalibration, WavelengthCalibration
 from megaradrp.testing.create_wavecalib import create_solution, orig
 
@@ -83,6 +84,26 @@ def test_measure(wlcalib, offset, tilt):
     assert result["nlines"] == 6
 
 
+@pytest.mark.parametrize("offset, tilt", [(0.4, 0.3), (-7.3, -0.5)])
+def test_wavelength_offset(wlcalib, offset, tilt):
+    """The sky lines agree with the calibration after the correction"""
+    data = make_spectra(offset, tilt)
+    coeffs = measure_sky_offset(data, wlcalib, *sky_lines("LR-V"))["wavelength_offset"]
+    values = Polynomial(coeffs)(numpy.array([1, (NFIBERS + 1) / 2, NFIBERS]))
+    assert values == pytest.approx(CDELT * (offset + tilt * numpy.array([-1, 0, 1])), abs=0.01)
+    corrected = shift_wavelengths(wlcalib, coeffs)
+    assert corrected is not wlcalib
+    assert corrected.uuid == wlcalib.uuid
+    assert wlcalib.global_offset.coef.tolist() == [0.0]
+    result = measure_sky_offset(data, corrected, *sky_lines("LR-V"))
+    assert result["offset"] == pytest.approx(0, abs=0.01)
+    assert result["tilt"] == pytest.approx(0, abs=0.01)
+
+
+def test_shift_wavelengths_zero(wlcalib):
+    assert shift_wavelengths(wlcalib, [0.0]) is wlcalib
+
+
 def test_measure_line_of_the_object(wlcalib):
     """A bright line of an object, near a sky line, and the pixels not finite do not change the result"""
     data = make_spectra(0.2)
@@ -116,6 +137,7 @@ def test_node(wlcalib, caplog):
     assert header["WLSKYOFF"] == pytest.approx(0.8, abs=0.02)
     assert header["WLSKYERR"] < 0.02
     assert header["WLSKYTLT"] == pytest.approx(0.2, abs=0.03)
+    assert header["WLSKYCOR"] is False
     (record,) = caplog.records
     assert record.levelno == logging.WARNING
     assert "+0.80 +/- 0.00 pixels" in record.getMessage()
@@ -124,10 +146,25 @@ def test_node(wlcalib, caplog):
     assert velocity == pytest.approx(0.8 * 14.22, abs=0.3)
 
 
+def test_node_corrected(wlcalib, caplog):
+    """A large offset that will be corrected is not a warning"""
+    rss = make_rss(make_spectra(0.8, 0.2))
+    check = SkyLinesCheck(wlcalib, corrected=True)
+    with caplog.at_level(logging.INFO):
+        check(rss)
+    assert rss[0].header["WLSKYCOR"] is True
+    assert rss[0].header["WLSKYOFF"] == pytest.approx(check.result["offset"], abs=1e-3)
+    (record,) = caplog.records
+    assert record.levelno == logging.INFO
+    assert "not corrected" not in record.getMessage()
+
+
 def test_node_faint_lines(wlcalib, caplog):
     rss = make_rss(make_spectra(flux=0.0))
     with caplog.at_level(logging.INFO):
-        SkyLinesCheck(wlcalib)(rss)
+        check = SkyLinesCheck(wlcalib)
+        check(rss)
+    assert check.result is None
     assert rss[0].header["WLSKYN"] == 0
     assert "WLSKYOFF" not in rss[0].header
     assert [record.levelno for record in caplog.records] == [logging.INFO]

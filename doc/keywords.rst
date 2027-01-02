@@ -75,7 +75,9 @@ Zero point of the wavelength calibration
 
 The recipes of the scientific observations and of the standard stars compare the sky lines with the
 wavelength calibration, see :mod:`megaradrp.processing.skylines`. The result is in the primary
-header of the RSS. The offsets are in pixels of the detector, and the wavelengths are not corrected.
+header of the RSS. The offsets are in pixels of the detector. The wavelengths are corrected only
+with ``wavelength_offset: auto``. If a ``wavelength_offset`` is given in the requirements, the sky
+lines are compared with the calibration after that offset.
 
 ==== ========  ========================  ============================================
 Type Keyword   Example                    Explanation
@@ -84,4 +86,5 @@ Type Keyword   Example                    Explanation
  R   WLSKYOFF  0.312                     Sky lines minus wavelength calibration, centre of the slit
  R   WLSKYERR  0.009                     Error of WLSKYOFF
  R   WLSKYTLT  0.205                     Change of WLSKYOFF from the centre to the last fiber
+ B   WLSKYCOR  F                         The wavelengths are corrected with this offset
 ==== ========  ========================  ============================================

@@ -23,7 +23,7 @@ import megaradrp.requirements as reqs
 
 from megaradrp.processing.aperture import ApertureExtractor, shift_traces
 from megaradrp.processing.cosmicrays import METHOD_NAME, CosmicRayMean, check_masks_images, maximum_number
-from megaradrp.processing.wavecalibration import WavelengthCalibrator
+from megaradrp.processing.wavecalibration import WavelengthCalibrator, shift_wavelengths
 from megaradrp.processing.fiberflat import FlipLR, FiberFlatCorrector
 from megaradrp.processing.trimover import image_gains
 from megaradrp.processing.twilight import TwilightCorrector
@@ -55,7 +55,11 @@ class ImageRecipe(MegaraBaseRecipe):
 
     The zero point of the wavelength calibration is checked with the sky lines, with a
     warning if it is off by more than half a pixel, see
-    :mod:`megaradrp.processing.skylines`. The wavelengths are not corrected.
+    :mod:`megaradrp.processing.skylines`. By default the wavelengths are not corrected.
+    With ``wavelength_offset: auto`` the offset measured is subtracted from them; if it can not
+    be measured, there is a warning and they are not corrected. The offset can also be
+    given, for example the one measured in other observing block of the same night, which
+    is in the log. An image in ``sky_rss`` has to be reduced with the same correction.
 
     By default the images are combined with the median. With ``method: meancr_auto``,
     the default in the standard star recipes, they are combined with the mean, which
@@ -84,6 +88,7 @@ class ImageRecipe(MegaraBaseRecipe):
     master_apertures = reqs.MasterAperturesRequirement(alias="master_traces")
     sky_rss = reqs.SkyRSSRequirement(optional=True)
     extraction_offset = reqs.ExtractionOffsetParameter()
+    wavelength_offset = reqs.WavelengthOffsetParameter()
     halo_correction = reqs.HaloCorrectionParameter()
     ignored_sky_bundles = Parameter([], "Ignore these sky bundles")
     master_sensitivity = reqs.SensitivityRequirement()
@@ -152,6 +157,7 @@ class ImageRecipe(MegaraBaseRecipe):
             rinput.master_fiberflat,
             rinput.master_twilight,
             offset=offset,
+            wavelength_offset=rinput.wavelength_offset,
         )
         for line in history:
             reduced_rss[0].header.add_history(line)
@@ -208,12 +214,30 @@ class ImageRecipe(MegaraBaseRecipe):
             )
             hdr.add_history(f"Saturated pixels of the images not used in the mean: {crmean.replaced}")
 
-    def run_reduction_1d(self, img, tracemap, wlcalib, fiberflat, twflat=None, offset=None):
+    def run_reduction_1d(self, img, tracemap, wlcalib, fiberflat, twflat=None, offset=None, wavelength_offset=(0.0,)):
         # 1D, extraction, Wl calibration, Flat fielding
+        auto = wavelength_offset == reqs.WAVELENGTH_OFFSET_AUTO
+        if not auto:
+            # the sky lines are compared with the calibration that is applied
+            wlcalib = shift_wavelengths(wlcalib, wavelength_offset)
+        check = SkyLinesCheck(wlcalib, self.datamodel, logger=self.logger, corrected=auto)
+        flow1 = SerialFlow([ApertureExtractor(tracemap, self.datamodel, offset=offset), FlipLR(), check])
+        img = flow1(img)
+
+        if auto:
+            if check.result is None:
+                self.logger.warning("the offset of the wavelengths can not be measured, they are not corrected")
+                wavelength_offset = [0.0]
+            else:
+                wavelength_offset = check.result["wavelength_offset"]
+                wlcalib = shift_wavelengths(wlcalib, wavelength_offset)
+        if any(wavelength_offset):
+            text = ", ".join(f"{coeff:.6g}" for coeff in wavelength_offset)
+            origin = "measured with the sky lines" if auto else "given"
+            self.logger.info("wavelengths corrected with the offset %s: [%s] Angstrom", origin, text)
+            img[0].header.add_history(f"Wavelength offset {origin}: [{text}]")
+
         correctors = []
-        correctors.append(ApertureExtractor(tracemap, self.datamodel, offset=offset))
-        correctors.append(FlipLR())
-        correctors.append(SkyLinesCheck(wlcalib, self.datamodel, logger=self.logger))
         correctors.append(WavelengthCalibrator(wlcalib, self.datamodel))
         correctors.append(FiberFlatCorrector(fiberflat.open(), self.datamodel))
 

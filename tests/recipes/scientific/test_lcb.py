@@ -156,6 +156,7 @@ def make_base_input(**kwds):
         master_fiberflat="fiberflat",
         master_twilight=None,
         extraction_offset=[0.5],
+        wavelength_offset=[0.0],
         halo_correction=False,
     )
     values.update(kwds)
@@ -199,8 +200,8 @@ def test_base_run(monkeypatch):
         calls.append(("combination", method.__name__, method_kwargs))
         return combine_frames(img2d)(rinput, flows, method, method_kwargs)
 
-    def reduction_1d(img, tracemap, wlcalib, fiberflat, twflat, offset):
-        calls.append(("reduction_1d", tracemap, wlcalib, fiberflat, twflat, offset))
+    def reduction_1d(img, tracemap, wlcalib, fiberflat, twflat, offset, wavelength_offset):
+        calls.append(("reduction_1d", tracemap, wlcalib, fiberflat, twflat, offset, wavelength_offset))
         # the mask of the pixels goes to the extraction
         assert not img["PIXMASK"].data.any()
         return rss
@@ -210,12 +211,12 @@ def test_base_run(monkeypatch):
     monkeypatch.setattr(recipe, "run_reduction_1d", reduction_1d)
     monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: calls.append(("save", name)))
 
-    reduced2d, reduced_rss = recipe.base_run(make_base_input())
+    reduced2d, reduced_rss = recipe.base_run(make_base_input(wavelength_offset="auto"))
 
     assert calls == [
         ("combination", "mean", {}),
         ("save", "reduced_image.fits"),
-        ("reduction_1d", TRACES, "wlcalib", "fiberflat", None, [0.5]),
+        ("reduction_1d", TRACES, "wlcalib", "fiberflat", None, [0.5], "auto"),
         ("save", "reduced_rss.fits"),
     ]
     # the 2D image is a copy, with the headers of the recipe
@@ -235,7 +236,7 @@ def test_base_run_saturation(monkeypatch, method, expected):
     masks = []
     frames = [make_frame(), make_frame([(2, 3), (7, 1)]), make_frame([(2, 3)])]
 
-    def reduction_1d(img, *args, offset):
+    def reduction_1d(img, *args, offset, **kwds):
         masks.append(img["PIXMASK"].data)
         rss = empty_rss()
         rss[0].header["SATNPIX"] = img[0].header["SATNPIX"]
@@ -271,7 +272,7 @@ def test_base_run_meancr_auto(monkeypatch, caplog):
     frames = [make_frame(), make_frame([(2, 3), (7, 1)]), make_frame([(2, 3)])]
     images = []
 
-    def reduction_1d(img, *args, offset):
+    def reduction_1d(img, *args, offset, **kwds):
         images.append(img)
         return empty_rss()
 
@@ -345,7 +346,7 @@ def test_base_run_meancr_auto_not_reliable(monkeypatch, caplog, nimages):
         recipe = LCBImageRecipe()
         images = []
 
-        def reduction_1d(img, *args, offset):
+        def reduction_1d(img, *args, offset, **kwds):
             images.append(img)
             return empty_rss()
 
@@ -378,7 +379,7 @@ def test_base_run_meancr_auto_damaged(monkeypatch, caplog):
     frames[1][0].data[3:5] = -20
     images = []
 
-    def reduction_1d(img, *args, offset):
+    def reduction_1d(img, *args, offset, **kwds):
         images.append(img)
         return empty_rss()
 
@@ -408,7 +409,7 @@ def test_base_run_meancr_auto_saturated(monkeypatch, caplog):
         frame[0].data[5, 4:7] = level
     masks = []
 
-    def reduction_1d(img, *args, offset):
+    def reduction_1d(img, *args, offset, **kwds):
         masks.append(img["PIXMASK"].data)
         return empty_rss()
 
@@ -435,7 +436,7 @@ def test_base_run_light(monkeypatch, caplog, recipe_class, warned):
         frame[0].data[5:7] = level
     monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: FLOWS)
     monkeypatch.setattr(base, "basic_processing_with_combination", combine_frames(*frames))
-    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset: empty_rss())
+    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset, **kwds: empty_rss())
     monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: None)
 
     reduced2d, _ = recipe.base_run(make_base_input())
@@ -451,7 +452,7 @@ def test_base_run_nonlinearity(monkeypatch, caplog, offset, expected):
     frame[0].data[5:8] = 1.63 * 40000.0
     images = []
 
-    def reduction_1d(img, *args, offset):
+    def reduction_1d(img, *args, offset, **kwds):
         images.append(img)
         return empty_rss()
 
@@ -484,7 +485,7 @@ def test_base_run_auto_offset(monkeypatch):
     monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: FLOWS)
     monkeypatch.setattr(base, "basic_processing_with_combination", combine_frames(make_frame()))
     monkeypatch.setattr(recipe, "resolve_extraction_offset", resolve)
-    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset: offsets.append(offset) or empty_rss())
+    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset, **kwds: offsets.append(offset) or empty_rss())
     monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: None)
 
     _, reduced_rss = recipe.base_run(make_base_input(extraction_offset="auto"))
@@ -504,7 +505,7 @@ def test_base_run_halo_correction(monkeypatch):
     monkeypatch.setattr(recipe, "init_filters", lambda rinput, conf: FLOWS)
     monkeypatch.setattr(base, "basic_processing_with_combination", combine_frames(make_frame()))
     monkeypatch.setattr(base, "apply_halo_correction", correct)
-    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset: empty_rss())
+    monkeypatch.setattr(recipe, "run_reduction_1d", lambda *args, offset, **kwds: empty_rss())
     monkeypatch.setattr(recipe, "save_intermediate_img", lambda img, name: calls.append(("save", name)))
 
     reduced2d, _ = recipe.base_run(make_base_input(extraction_offset=[0.0], halo_correction=True))
@@ -544,3 +545,66 @@ def test_run_reduction_1d(monkeypatch, twilight):
         expected.append("TwilightCorrector")
     assert calls == expected
     assert result is img
+
+
+class FakeCalibration:
+    """The attribute of the wavelength calibration that is used in the recipe"""
+
+    def __init__(self):
+        self.global_offset = numpy.polynomial.Polynomial([0.5])
+
+
+@pytest.mark.parametrize(
+    "value, measured, checked, applied",
+    [
+        ([0.0], [0.1, 1e-4], [0.5], [0.5]),
+        # the sky lines are compared with the calibration and the offset given
+        ([0.2], [0.1, 1e-4], [0.7], [0.7]),
+        ("auto", [0.1, 1e-4], [0.5], [0.6, 1e-4]),
+        ("auto", None, [0.5], [0.5]),
+    ],
+)
+def test_run_reduction_1d_wavelength_offset(monkeypatch, caplog, value, measured, checked, applied):
+    offsets = {}
+
+    class Extractor(Node):
+        def __init__(self, *args, **kwds):
+            super().__init__()
+
+        def run(self, img):
+            return img
+
+    class Check(Extractor):
+        def __init__(self, solutionwl, *args, corrected, **kwds):
+            super().__init__()
+            offsets["checked"] = solutionwl.global_offset.coef
+            assert corrected == (value == "auto")
+            self.result = None
+
+        def run(self, img):
+            self.result = None if measured is None else {"wavelength_offset": measured}
+            return img
+
+    class Calibrator(Extractor):
+        def __init__(self, solutionwl, *args):
+            super().__init__()
+            offsets["applied"] = solutionwl.global_offset.coef
+
+    for name in ["ApertureExtractor", "FlipLR", "FiberFlatCorrector"]:
+        monkeypatch.setattr(base, name, Extractor)
+    monkeypatch.setattr(base, "SkyLinesCheck", Check)
+    monkeypatch.setattr(base, "WavelengthCalibrator", Calibrator)
+
+    wlcalib = FakeCalibration()
+    fiberflat = types.SimpleNamespace(open=lambda: "opened")
+    img = fits.HDUList([fits.PrimaryHDU(numpy.ones((5, 5)))])
+    with caplog.at_level(logging.INFO):
+        result = LCBImageRecipe().run_reduction_1d(img, "traces", wlcalib, fiberflat, wavelength_offset=value)
+    assert offsets["checked"] == pytest.approx(checked)
+    assert offsets["applied"] == pytest.approx(applied)
+    # the calibration is not modified
+    assert wlcalib.global_offset.coef.tolist() == [0.5]
+    history = str(result[0].header.get("HISTORY", ""))
+    assert ("Wavelength offset measured with the sky lines: [0.1, 0.0001]" in history) == (applied == [0.6, 1e-4])
+    assert ("Wavelength offset given: [0.2]" in history) == (value == [0.2])
+    assert ("can not be measured, they are not corrected" in caplog.text) == (measured is None)

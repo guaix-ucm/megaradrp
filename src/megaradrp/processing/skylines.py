@@ -28,8 +28,15 @@ The lines of each VPH are in ``sky_lines_reference.json``, in
 (`Hanuschik 2003 <https://doi.org/10.1051/0004-6361:20030885>`_), at the resolution of
 MEGARA. The VPHs bluer than LR-V and MR-V do not have enough lines.
 
-The result is only reported, the calibration is not changed. In the
-science images of 23 nights of the public archive of GTC the offset was measured in 96 %
+By default the result is only reported. With ``wavelength_offset: auto`` in the recipe, the
+offset is also subtracted from the wavelengths. The offset of the lines is closer to constant
+in Angstrom than in pixels along the spectrum, so it is converted with the dispersion at the lines, and
+added to the ``global_offset`` of the calibration, a polynomial in the number of the fiber.
+Only the zero point is corrected: if the arc and the sky lines differ in the scale of the
+wavelengths, this difference is not removed. It is 0.15 pixels in LR-R and MR-RI, the largest ones, and
+0.02 to 0.09 pixels in the other VPHs (median of the lines in the public archive).
+
+In the science images of 23 nights of the public archive of GTC the offset was measured in 96 %
 of the observing blocks longer than 100 s, with an error of 0.01 pixels. With an arc of the same
 night, it was larger than 0.5 pixels (:data:`MAX_OFFSET`) in 13 % of them, and with an arc of
 other night in 38 %. A tilt larger than :data:`MAX_TILT` is rare. It happens with arcs of other
@@ -132,15 +139,19 @@ def expected_positions(solutionwl, wavelengths, nfibers, npix):
     return positions
 
 
+def _dispersion(solutionwl, columns):
+    """Wavelength and dispersion in Angstrom per pixel in the 0-based columns, the median of the fibers"""
+    columns = numpy.asarray(columns, dtype=float) + 1
+    coeffs = [numpy.asarray(fibsol.solution.coeff, dtype=float) for fibsol in solutionwl.contents if fibsol.valid]
+    wavelengths = numpy.median([polyval(columns, coeff) for coeff in coeffs], axis=0)
+    dispersion = numpy.median([polyval(columns, polyder(coeff)) for coeff in coeffs], axis=0)
+    return wavelengths, dispersion
+
+
 def _velocity_per_pixel(solutionwl, npix):
     """Velocity of a pixel in the centre of the detector, in km/s"""
-    centre = 0.5 * (npix + 1)
-    values = []
-    for fibsol in solutionwl.contents:
-        if fibsol.valid:
-            coeff = numpy.asarray(fibsol.solution.coeff, dtype=float)
-            values.append(polyval(centre, polyder(coeff)) / polyval(centre, coeff))
-    return SPEED_OF_LIGHT * float(numpy.median(values))
+    wavelength, dispersion = _dispersion(solutionwl, 0.5 * (npix - 1))
+    return SPEED_OF_LIGHT * float(dispersion / wavelength)
 
 
 def _align(data, positions, half):
@@ -281,8 +292,10 @@ def measure_sky_offset(data, solutionwl, wavelengths, fwhm):
     dict or None
         "offset", the offset in the centre of the slit in pixels, positive if
         the wavelengths of the spectra are too large, "error", its error, "tilt", the
-        change of the offset from the centre to the last fiber, and "nlines", the
-        number of lines used. None if it can not be measured.
+        change of the offset from the centre to the last fiber, "nlines", the
+        number of lines used, and "wavelength_offset", the offset in Angstrom, as
+        the coefficients of a polynomial in the number of the fiber. None if it can not
+        be measured.
     """
     data = numpy.asarray(data, dtype=float)
     nfibers, npix = data.shape
@@ -301,35 +314,54 @@ def measure_sky_offset(data, solutionwl, wavelengths, fwhm):
     if error > MAX_ERROR or used.mean() < MIN_FRACTION or abs(offset) > MAX_SEARCH:
         return None
     nlines = len(numpy.unique(lines[used]))
-    return {"offset": float(offset), "error": float(error), "tilt": float(tilt), "nlines": nlines}
+    # the dispersion where the lines are, each one counts as its measurements
+    columns = numpy.nanmedian(positions, axis=0)[lines[used].astype(int)] + common
+    dispersion = float(numpy.mean(_dispersion(solutionwl, columns)[1]))
+    # the fiber number is 1 in the first row
+    slope = tilt / centre
+    coeffs = [dispersion * float(offset - slope * (centre + 1)), dispersion * float(slope)]
+    return {
+        "offset": float(offset),
+        "error": float(error),
+        "tilt": float(tilt),
+        "nlines": nlines,
+        "wavelength_offset": coeffs,
+    }
 
 
 class SkyLinesCheck(Corrector):
     """A Node that checks the zero point of the wavelength calibration with the sky lines
 
     It goes between the extraction and the wavelength calibration. The spectra are not
-    changed: the offset is written in the keywords ``WLSKYN``, ``WLSKYOFF``, ``WLSKYERR``
-    and ``WLSKYTLT``, and in the log, with a warning if it is large.
+    changed: the offset is written in the keywords ``WLSKYN``, ``WLSKYOFF``, ``WLSKYERR``,
+    ``WLSKYTLT`` and ``WLSKYCOR``, and in the log, with a warning if it is large. It is also in
+    `result`, see :func:`measure_sky_offset`, which is None if it is not measured.
 
     Parameters
     ----------
     solutionwl : megaradrp.products.wavecalibration.WavelengthCalibration
-        The wavelength calibration that will be applied.
+        The wavelength calibration.
+    corrected : bool
+        The wavelengths will be corrected with the offset, for the log and ``WLSKYCOR``.
+        The correction is not done here.
     """
 
-    def __init__(self, solutionwl, datamodel=None, logger=None):
+    def __init__(self, solutionwl, datamodel=None, logger=None, corrected=False):
         super().__init__(datamodel=datamodel, calibid=solutionwl.calibid)
         self.solutionwl = solutionwl
         self.logger = logger or _logger
+        self.corrected = corrected
+        self.result = None
 
     def run(self, rss):
+        self.result = None
         header = rss[0].header
         vph = header["VPH"]
         lines = sky_lines(vph)
         if lines is None:
             self.logger.info("%s does not have sky lines to check the wavelength calibration", vph)
             return rss
-        result = measure_sky_offset(rss[0].data, self.solutionwl, *lines)
+        self.result = result = measure_sky_offset(rss[0].data, self.solutionwl, *lines)
         header["WLSKYN"] = (result["nlines"] if result else 0, "Sky lines used to check the wavelengths")
         if result is None:
             self.logger.info("the sky lines are too faint to check the wavelength calibration")
@@ -337,12 +369,14 @@ class SkyLinesCheck(Corrector):
         header["WLSKYOFF"] = (round(result["offset"], 3), "[pix] Sky lines minus wavelength calibration")
         header["WLSKYERR"] = (round(result["error"], 3), "[pix] Error of WLSKYOFF")
         header["WLSKYTLT"] = (round(result["tilt"], 3), "[pix] WLSKYOFF, change from centre to last fiber")
-        report_sky_offset(result, _velocity_per_pixel(self.solutionwl, rss[0].data.shape[1]), logger=self.logger)
+        header["WLSKYCOR"] = (self.corrected, "Wavelengths corrected with WLSKYOFF, WLSKYTLT")
+        velocity = _velocity_per_pixel(self.solutionwl, rss[0].data.shape[1])
+        report_sky_offset(result, velocity, logger=self.logger, corrected=self.corrected)
         return rss
 
 
-def report_sky_offset(result, velocity, logger=None):
-    """Log the offset of the sky lines, with a warning if it is large
+def report_sky_offset(result, velocity, logger=None, corrected=False):
+    """Log the offset of the sky lines, with a warning if it is large and it is not corrected
 
     Parameters
     ----------
@@ -350,10 +384,12 @@ def report_sky_offset(result, velocity, logger=None):
         The offset, see :func:`measure_sky_offset`.
     velocity : float
         Velocity of a pixel, in km/s.
+    corrected : bool
+        The wavelengths will be corrected with the offset.
     """
     logger = logger or _logger
     offset, tilt = result["offset"], result["tilt"]
-    large = abs(offset) > MAX_OFFSET
+    large = abs(offset) > MAX_OFFSET and not corrected
     logger.log(
         logging.WARNING if large else logging.INFO,
         "the sky lines are at %+.2f +/- %.2f pixels (%+.1f km/s) of the wavelength calibration in the centre of the "
@@ -363,7 +399,12 @@ def report_sky_offset(result, velocity, logger=None):
         offset * velocity,
         tilt,
         result["nlines"],
-        ": the wavelengths are not corrected, check if there is an arc closer in time" if large else "",
+        (
+            ": the wavelengths are not corrected, check if there is an arc closer in time, or use "
+            "'wavelength_offset: auto'"
+            if large
+            else ""
+        ),
     )
     if abs(tilt) > MAX_TILT:
         logger.warning(

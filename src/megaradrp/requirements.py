@@ -133,6 +133,8 @@ class CRMasksRequirement(Requirement):
 
 # value of extraction_offset that asks to measure the offset in each image
 EXTRACTION_OFFSET_AUTO = "auto"
+# value of wavelength_offset that asks to measure the offset with the sky lines
+WAVELENGTH_OFFSET_AUTO = EXTRACTION_OFFSET_AUTO
 
 
 class ExtractionOffsetType(dt.ListOfType):
@@ -188,4 +190,24 @@ class ExtractionOffsetParameter(Parameter):
             "Offset of the traces for the extraction: coefficients of a polynomial in y, or 'auto' to measure it",
             accept_scalar=True,
         )
+        self.type = ExtractionOffsetType()
+
+
+class WavelengthOffsetParameter(Parameter):
+    """Offset of the wavelength calibration
+
+    The coefficients of a polynomial in the number of the fiber, in Angstrom, that is
+    subtracted from the wavelengths, in addition to the global offset of the
+    calibration, or "auto" to measure it with the sky lines (see
+    megaradrp.processing.skylines).
+    """
+
+    def __init__(self):
+        super().__init__(
+            [0.0],
+            "Offset subtracted from the wavelengths: coefficients of a polynomial in the fiber number, in Angstrom, "
+            "or 'auto' to measure it with the sky lines",
+            accept_scalar=True,
+        )
+        # the same values: a list of numbers or "auto"
         self.type = ExtractionOffsetType()
